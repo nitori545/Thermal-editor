@@ -1,0 +1,6 @@
+{
+  "name": "Fluke Thermal Studio",
+  "description": "Precision radiometric thermal image editor and analysis workbench with IR-Fusion blending, emissivity compensation, spot/box/line measurements, and thermal alarms.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

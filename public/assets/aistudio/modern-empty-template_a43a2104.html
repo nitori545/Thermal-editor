@@ -1,0 +1,2200 @@
+<!doctype html>
+<!--
+=============================================================================
+AI AGENT HANDOFF & ARCHITECTURE CONTRACT (v2.0.0)
+=============================================================================
+Project:        My CLI Tool
+App ID:         com.custom.my-cli-tool
+Storage Prefix: com_custom_my-cli-tool:
+Global API:     window.App (frozen public surface)
+Machine Spec:   See JSON block script#ai-manifest in <head>.
+
+HOW TO RESTRUCTURE FOR A NEW PROJECT (ZERO-BREAKAGE CONTRACT):
+0. SINGLE SOURCE OF TRUTH: Edit script#ai-manifest in <head> (name, appId,
+   storagePrefix, version, defaults, blood.wasmDefaultUrl). The zero-FOUC
+   theme bootstrap, Config, <title>, header brand, and footer all hydrate
+   from it automatically — no duplicated strings to drift out of sync.
+1. BLOOD AS MAIN PROGRAM CODE (https://github.com/anomalyco/blood):
+   Put ALL core logic, state models (struct/enum), validation, errors
+   (fails), capabilities (needs), and tests in src/main.bl (configured by
+   blood.toml). Treat HTML/CSS/JS as a THIN UI SHELL that invokes Blood
+   via await App.Blood.call('fn_name', ...args) (WASM or native bridge).
+   Run "blood guide" to confirm syntax (Blood is early pre-alpha).
+2. EXTENSION SLOTS: Place custom UI inside [data-ai-slot="workspace"]
+   (#app-workspace). Optional slots: brand, nav, header-actions,
+   blood-root, footer. Dynamic dialogs belong inside #modal-root.
+3. PLUG-IN MODULES: Keep Core intact. Add/replace UI adapters using:
+     window.App.registerModule('my-feature', (app) => {
+       // app.Dom, app.Events, app.Storage, app.State, app.Blood, app.Bridge, app.UI
+       return () => { /* optional cleanup for App.unregisterModule('my-feature') */ };
+     });
+4. SAFE DOM (ZERO innerHTML): Use App.Dom.h(tag, attrs, ...children).
+   If HTML strings are unavoidable, escape with App.Dom.escapeHtml() and
+   validate URLs with App.Dom.safeUrl().
+5. PERSISTENCE: Use App.Storage.get/set/remove (auto-prefixed from
+   #ai-manifest.storagePrefix + in-memory fallback on file:// / iframes).
+6. THEMING: Use CSS variables (--bg-canvas, --bg-surface, --text-primary,
+   --accent-primary, etc.) instead of hardcoded hex colors.
+7. ERROR HANDLING & SELF-CHECK: Errors appear in #runtime-error-banner
+   and App.Errors.getHistory(). Call App.diagnose() in DevTools after
+   restructuring to verify slots, manifest, storage, Blood, and Bridge.
+8. REMOVE DEMO SAFELY: Delete [data-starter-demo] (#starter-card) from
+   #app-workspace. StarterFeature checks for it and exits cleanly.
+=============================================================================
+-->
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="description" content="Modular offline-ready HTML5 starter scaffold with theme switching, scoped persistence, desktop bridge hooks, and AI extension contract." />
+  <title>My CLI Tool</title>
+  <script type="application/json" id="ai-manifest">{"schema":"pybundle-ai-template/v2","name":"My CLI Tool","appId":"com.custom.my-cli-tool","version":"2.0.0","storagePrefix":"com_custom_my-cli-tool:","globalApi":"window.App","defaults":{"counter":0,"inputValue":"Starter Project","theme":"auto","lastUpdated":"Ready"},"files":{"standalone":"modern-empty-template.html","modular":["index.html","styles.css","app.js","blood.toml","src/main.bl","AI_INSTRUCTIONS.md"]},"blood":{"repo":"https://github.com/anomalyco/blood","docs":"https://blood-lang.org","webFramework":"https://github.com/anomalyco/blood-web","status":"pre-alpha","primaryLanguage":"blood","entryPoint":"src/main.bl","manifest":"blood.toml","wasmDefaultUrl":"./app.wasm","targets":["wasm32","native"],"cli":["blood guide","blood check","blood test","blood run","blood build --target wasm32"],"roleOfHtml":"Thin offline UI \u0026 host-bridge shell delegating core program logic to Blood via App.Blood / App.Bridge."},"slots":{"brand":"[data-ai-slot=\"brand\"]","nav":"[data-ai-slot=\"nav\"]","headerActions":"[data-ai-slot=\"header-actions\"]","workspace":"[data-ai-slot=\"workspace\"]","bloodRoot":"[data-ai-slot=\"blood-root\"]","footer":"[data-ai-slot=\"footer\"]","modalRoot":"#modal-root","toastRoot":"#toast-container","errorBanner":"#runtime-error-banner"},"modules":{"Config":"Single-source-of-truth read-only metadata hydrated from #ai-manifest (name, appId, version, storagePrefix, defaults, blood).","Dom":"Safe DOM helpers: $(sel), $$(sel), escapeHtml(str), safeUrl(url), h(tag, attrs, ...children) — zero innerHTML required.","Events":"Decoupled pub/sub bus: on(event, fn), once(event, fn), off(event, fn), emit(event, payload).","Errors":"Early global error \u0026 unhandledrejection capture, ring buffer (20), report(msg), getHistory(), clear().","Storage":"Namespaced JSON persistence with memory fallback \u0026 corrupt-entry cleanup.","State":"Immutable-snapshot reactive store: get(), snapshot(), update(patch), reset(), subscribe(fn, keys?).","Theme":"Zero-FOUC light | dark | auto theme manager synced with color-scheme and OS preference changes.","Bridge":"Unified browser | pywebview | pyqt adapter with pywebviewready listener, QWebChannel init, and clean timer disposal.","Blood":"Blood (anomalyco/blood) WASM + native-bridge adapter: loadWasm(src, imports?), autoLoad(), call(fn, ...args), callNumber(fn, ...args), isReady(), getStatus(), reset().","UI":"Capped toast queue (max 4) + accessible modal manager + Promise-based confirmModal(opts).","Settings":"Validated settings persistence bound to #settings-modal (appName, appId, theme).","StarterFeature":"Replaceable demo feature strictly scoped to [data-starter-demo] (#starter-card). Safe to delete."},"extensionRules":["Edit ONLY script#ai-manifest in \u003chead\u003e when renaming/re-IDing a project; Config, zero-FOUC theme, title, brand, and footer hydrate from it automatically.","Write PRIMARY program logic (domain models, validation, state transitions, algorithms, tests) in Blood (src/main.bl, blood.toml).","Keep HTML/CSS/JS as a thin UI and transport shell calling Blood via await App.Blood.call(fn, ...args).","Remove [data-starter-demo] (#starter-card) when replacing the demo; StarterFeature automatically skips cleanly when absent.","Do NOT mutate window.App internals or remove required data-ai-slot / #modal-root / #toast-container / #runtime-error-banner anchors.","Register/clean up UI modules via App.registerModule(name, (app) =\u003e cleanup?) and App.unregisterModule(name).","Build dynamic DOM with App.Dom.h() or escape untrusted strings via App.Dom.escapeHtml().","Use CSS custom properties (--bg-*, --text-*, --border-*, --accent-*) so light and dark themes stay paired.","Store all user data through App.Storage (never raw unprefixed localStorage keys).","Always handle null fallback from App.Blood.call() and App.Bridge.call(), and run App.diagnose() after restructuring."],"themeTokens":["--bg-canvas","--bg-surface","--bg-surface-elevated","--border-subtle","--border-strong","--text-primary","--text-secondary","--text-muted","--accent-primary","--accent-hover","--accent-subtle","--accent-text","--status-nominal","--status-warning","--status-alert"],"shortcuts":{"Ctrl+S / Cmd+S":"Emits app:save and persists current state","Escape":"Closes the topmost open modal dialog"}}</script>
+  <script>
+    /* Zero-FOUC theme bootstrap: reads storagePrefix from #ai-manifest (single source of truth) */
+    (function () {
+      var prefix = "com_custom_my-cli-tool:";
+      try {
+        var el = document.getElementById("ai-manifest");
+        if (el && el.textContent) {
+          var m = JSON.parse(el.textContent);
+          if (m && typeof m.storagePrefix === "string" && m.storagePrefix) prefix = m.storagePrefix;
+        }
+      } catch (_) {}
+      var pref = "auto";
+      try {
+        var raw = window.localStorage.getItem(prefix + "theme");
+        if (raw !== null) pref = JSON.parse(raw);
+      } catch (_) {}
+      var dark = pref === "dark" || (pref !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      var root = document.documentElement;
+      root.dataset.theme = dark ? "dark" : "light";
+      root.dataset.themePref = (pref === "light" || pref === "dark" || pref === "auto") ? pref : "auto";
+      root.classList.toggle("dark", dark);
+      root.classList.toggle("light", !dark);
+    })();
+  </script>
+  <style>
+/* ============================================================== */
+/* 1. DESIGN TOKENS (LIGHT DEFAULT + SINGLE DARK OVERRIDE)        */
+/* ============================================================== */
+:root {
+  color-scheme: light;
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #f1f5f9;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent-primary: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-subtle: #eff6ff;
+  --accent-text: #ffffff;
+  --status-nominal: #15803d;
+  --status-nominal-bg: #f0fdf4;
+  --status-nominal-border: #bbf7d0;
+  --status-warning: #b45309;
+  --status-warning-bg: #fffbeb;
+  --status-warning-border: #fde68a;
+  --status-alert: #b91c1c;
+  --status-alert-bg: #fef2f2;
+  --status-alert-border: #fecaca;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 10px 25px -5px rgba(15, 23, 42, 0.12), 0 4px 10px -4px rgba(15, 23, 42, 0.06);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --transition: 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  --header-h: 60px;
+}
+
+:root[data-theme="dark"],
+:root.dark {
+  color-scheme: dark;
+  --bg-canvas: #0b0f19;
+  --bg-surface: #111827;
+  --bg-surface-elevated: #1f2937;
+  --border-subtle: #1f2937;
+  --border-strong: #374151;
+  --text-primary: #f9fafb;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent-primary: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-subtle: #1e293b;
+  --accent-text: #ffffff;
+  --status-nominal: #4ade80;
+  --status-nominal-bg: rgba(22, 163, 74, 0.14);
+  --status-nominal-border: rgba(74, 222, 128, 0.32);
+  --status-warning: #fbbf24;
+  --status-warning-bg: rgba(217, 119, 6, 0.14);
+  --status-warning-border: rgba(251, 191, 36, 0.32);
+  --status-alert: #f87171;
+  --status-alert-bg: rgba(220, 38, 38, 0.14);
+  --status-alert-border: rgba(248, 113, 113, 0.32);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 12px 30px -6px rgba(0, 0, 0, 0.55);
+}
+
+/* ============================================================== */
+/* 2. RESET, ACCESSIBILITY & MOTION                               */
+/* ============================================================== */
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.sr-only:focus-visible + .btn {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 12px;
+  z-index: 200;
+  background: var(--accent-primary);
+  color: var(--accent-text);
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.skip-link:focus {
+  top: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ============================================================== */
+/* 3. HEADER (One-row, 3-zone contract)                           */
+/* ============================================================== */
+.app-header {
+  height: var(--header-h);
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  gap: 16px;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.brand-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.brand-name {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+
+.app-nav {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
+}
+
+.app-nav a {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 4px 0;
+  border-bottom: 2px solid transparent;
+  transition: color var(--transition), border-color var(--transition);
+}
+.app-nav a:hover,
+.app-nav a[aria-current="page"] {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent-primary);
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* ============================================================== */
+/* 4. RUNTIME ERROR BANNER (Hidden unless an error occurs)        */
+/* ============================================================== */
+.error-banner {
+  background-color: var(--status-alert-bg);
+  border-bottom: 1px solid var(--status-alert-border);
+  color: var(--status-alert);
+  padding: 10px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.error-banner-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .error-banner-text {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* ============================================================== */
+/* 5. BUTTONS & CONTROLS                                          */
+/* ============================================================== */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 9px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color var(--transition), border-color var(--transition), color var(--transition);
+  min-height: 40px;
+}
+
+.btn-icon {
+  padding: 8px;
+  min-width: 40px;
+}
+
+.btn-primary {
+  background-color: var(--accent-primary);
+  color: var(--accent-text);
+  border-color: var(--accent-primary);
+}
+.btn-primary:hover {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn-secondary {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+.btn-secondary:hover {
+  background-color: var(--bg-surface-elevated);
+}
+
+.btn-ghost {
+  background-color: transparent;
+  color: var(--text-secondary);
+  border-color: transparent;
+}
+.btn-ghost:hover {
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-primary);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-close {
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  font-size: 22px;
+  cursor: pointer;
+  min-width: 36px;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  line-height: 1;
+}
+.btn-close:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-surface-elevated);
+}
+
+/* ============================================================== */
+/* 6. MAIN LAYOUT, GRIDS & REUSABLE PRIMITIVES                    */
+/* ============================================================== */
+.app-main {
+  flex: 1;
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 32px 24px 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.card-header {
+  padding: 24px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.card-title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  text-wrap: balance;
+}
+
+.card-subtitle {
+  margin-top: 6px;
+  font-size: 14px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  max-width: 65ch;
+}
+
+.card-body {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+
+.card-body > *,
+.grid-two > *,
+.grid-three > *,
+.blood-panel-head > * {
+  min-width: 0;
+}
+
+.grid-two {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+}
+
+.grid-three {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+@media (min-width: 768px) {
+  .grid-two {
+    grid-template-columns: 1.4fr 1fr;
+  }
+  .grid-three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stack-md {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.form-group label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.form-input,
+.form-select,
+.form-textarea {
+  width: 100%;
+  padding: 10px 14px;
+  font-size: 14px;
+  font-family: inherit;
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  transition: border-color var(--transition);
+  min-height: 40px;
+}
+
+.form-textarea {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.form-input:focus,
+.form-select:focus,
+.form-textarea:focus {
+  border-color: var(--accent-primary);
+}
+
+.form-help {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.form-error {
+  font-size: 12px;
+  color: var(--status-alert);
+  font-weight: 500;
+}
+
+.metric-box {
+  background-color: var(--bg-surface-elevated);
+  border-radius: var(--radius-md);
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.metric-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.metric-value {
+  margin-top: 4px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.metric-value span:first-child {
+  font-size: 32px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  line-height: 1.1;
+}
+
+.metric-unit {
+  font-size: 13px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.metric-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.blood-panel {
+  background-color: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.blood-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.blood-panel-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.blood-panel-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.blood-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.blood-panel code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Segmented tabs utility for future modules */
+.tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background-color: var(--bg-surface-elevated);
+  border-radius: var(--radius-sm);
+}
+
+.tab-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--transition), color var(--transition);
+}
+.tab-btn[aria-selected="true"] {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Responsive table wrapper utility */
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.table th,
+.table td {
+  padding: 10px 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.table th {
+  background-color: var(--bg-surface-elevated);
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.table td.num,
+.table th.num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.table tr:last-child td {
+  border-bottom: 0;
+}
+
+.empty-state {
+  padding: 40px 24px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+/* ============================================================== */
+/* 7. FOOTER                                                      */
+/* ============================================================== */
+.app-footer {
+  border-top: 1px solid var(--border-subtle);
+  padding: 18px 24px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+/* ============================================================== */
+/* 8. TOASTS                                                      */
+/* ============================================================== */
+.toast-container {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md);
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: auto;
+  animation: toastIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity var(--transition), transform var(--transition);
+}
+
+.toast[data-type="success"] {
+  border-color: var(--status-nominal-border);
+  background-color: var(--status-nominal-bg);
+  color: var(--status-nominal);
+}
+
+.toast[data-type="warning"] {
+  border-color: var(--status-warning-border);
+  background-color: var(--status-warning-bg);
+  color: var(--status-warning);
+}
+
+.toast[data-type="error"] {
+  border-color: var(--status-alert-border);
+  background-color: var(--status-alert-bg);
+  color: var(--status-alert);
+}
+
+.toast-exit {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+@keyframes toastIn {
+  from { transform: translateY(8px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+/* ============================================================== */
+/* 9. MODAL DIALOGS                                               */
+/* ============================================================== */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(15, 23, 42, 0.52);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  z-index: 50;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 480px;
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+  animation: modalIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes modalIn {
+  from { transform: scale(0.96); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+
+.modal-header {
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.modal-title {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.modal-body {
+  padding: 24px;
+  overflow-y: auto;
+}
+
+.modal-footer {
+  padding: 14px 24px;
+  border-top: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-elevated);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.text-secondary {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+/* ============================================================== */
+/* 10. MOBILE RESPONSIVENESS                                      */
+/* ============================================================== */
+@media (max-width: 640px) {
+  .app-header {
+    padding: 0 14px;
+    gap: 10px;
+  }
+  .brand-name {
+    max-width: 130px;
+    font-size: 15px;
+  }
+  .app-nav {
+    display: none;
+  }
+  .btn {
+    padding: 8px 12px;
+    font-size: 12px;
+  }
+  .app-main {
+    padding: 20px 14px 40px;
+  }
+  .card-header,
+  .card-body {
+    padding: 18px;
+  }
+}
+
+</style>
+</head>
+<body>
+  <a href="#app-workspace" class="skip-link">Skip to main content</a>
+
+  <!-- Header Zone (3-zone contract: brand / optional nav / actions) -->
+  <header class="app-header">
+    <div class="brand-group" data-ai-slot="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+          <polyline points="2 17 12 22 22 17"></polyline>
+          <polyline points="2 12 12 17 22 12"></polyline>
+        </svg>
+      </div>
+      <span class="brand-name" id="brand-title">My CLI Tool</span>
+    </div>
+
+    <nav class="app-nav" aria-label="Primary" data-ai-slot="nav">
+      <!-- Add 1-4 concise single-line links here when expanding into a multi-view app -->
+    </nav>
+
+    <div class="header-actions" data-ai-slot="header-actions">
+      <button id="theme-toggle" class="btn btn-ghost btn-icon" type="button" aria-label="Switch color theme">
+        <svg id="theme-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+      </button>
+      <button id="open-settings-btn" class="btn btn-secondary" type="button" data-modal-open="settings-modal">Settings</button>
+      <button id="primary-action-btn" class="btn btn-primary" type="button">Run Action</button>
+    </div>
+  </header>
+
+  <!-- Hidden unless an uncaught runtime error or rejected promise happens -->
+  <div id="runtime-error-banner" class="error-banner" role="alert" hidden>
+    <span id="runtime-error-message" class="error-banner-text"></span>
+    <button id="runtime-error-dismiss" class="btn-close" type="button" aria-label="Dismiss error">&times;</button>
+  </div>
+
+  <!-- Main Workspace Slot: build or mount your project here -->
+  <main id="app-workspace" class="app-main" data-ai-slot="workspace" tabindex="-1">
+    <section class="card" id="starter-card" data-starter-demo>
+      <div class="card-header">
+        <h1 class="card-title">Welcome to Your Blood-Ready Starter</h1>
+        <p class="card-subtitle">
+          Offline-ready thin UI shell built to pair with <strong>Blood</strong> (<code>src/main.bl</code>, <code>blood.toml</code>) as your primary program code — with light/dark/auto theming, namespaced persistence, WebAssembly loading, and desktop bridge fallback.
+        </p>
+      </div>
+
+      <div class="card-body">
+        <div class="grid-two">
+          <div class="form-group">
+            <label for="project-input">Input Value</label>
+            <input id="project-input" type="text" class="form-input" placeholder="Enter text or parameters…" value="Starter Project" />
+            <p class="form-help">Automatically saved using namespaced storage as you type.</p>
+          </div>
+
+          <div class="metric-box">
+            <span class="metric-label">Counter</span>
+            <div class="metric-value">
+              <span id="counter-val">0</span>
+              <span class="metric-unit">events</span>
+            </div>
+            <p class="metric-sub" id="last-updated">Ready</p>
+          </div>
+        </div>
+
+        <section class="blood-panel" aria-label="Blood Runtime Adapter" data-ai-slot="blood-root">
+          <div class="blood-panel-head">
+            <div>
+              <h2 class="blood-panel-title">Blood Program Runtime</h2>
+              <p class="blood-panel-sub" id="blood-status-label">
+                Fallback mode (load compiled <code>.wasm</code> from <code>src/main.bl</code> or attach native bridge).
+              </p>
+            </div>
+            <div class="blood-panel-actions">
+              <input id="blood-wasm-input" type="file" accept=".wasm,application/wasm" class="sr-only" />
+              <label class="btn btn-secondary" for="blood-wasm-input">Load .wasm</label>
+              <button id="blood-reset-btn" class="btn btn-ghost" type="button" hidden>Unload</button>
+            </div>
+          </div>
+          <p class="form-help">
+            AI builders: edit <code>script#ai-manifest</code> to rename/re-ID the app, put core logic and tests in <code>src/main.bl</code>, and run <code>App.diagnose()</code> after restructuring.
+          </p>
+        </section>
+
+        <div class="action-bar">
+          <button id="increment-btn" class="btn btn-primary" type="button">Increment Counter</button>
+          <button id="save-btn" class="btn btn-secondary" type="button">Save State</button>
+          <button id="reset-btn" class="btn btn-ghost" type="button">Reset Defaults</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Quiet Footer Slot -->
+  <footer class="app-footer" data-ai-slot="footer">
+    <span id="footer-app-meta">My CLI Tool v2.0.0</span>
+    <span aria-hidden="true">·</span>
+    <span id="bridge-info">Runtime: Browser</span>
+    <span aria-hidden="true">·</span>
+    <span id="blood-footer-info">Blood: Fallback</span>
+    <span aria-hidden="true">·</span>
+    <span>Ctrl+S to save</span>
+  </footer>
+
+  <!-- Toast Live Region -->
+  <div id="toast-container" class="toast-container" role="status" aria-live="polite" aria-relevant="additions"></div>
+
+  <!-- Modal Slot (Dynamic dialogs can be mounted here) -->
+  <div id="modal-root">
+    <div id="settings-modal" class="modal-backdrop" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+        <div class="modal-header">
+          <h2 id="settings-modal-title" class="modal-title">Project Settings</h2>
+          <button class="btn-close" type="button" data-modal-close aria-label="Close dialog">&times;</button>
+        </div>
+        <form id="settings-form" class="stack-md" novalidate>
+          <div class="modal-body stack-md">
+            <p class="text-secondary">Changes are validated and persisted locally under the app storage namespace.</p>
+            <div class="form-group">
+              <label for="settings-app-name">Display Name</label>
+              <input id="settings-app-name" type="text" class="form-input" value="My CLI Tool" required />
+            </div>
+            <div class="form-group">
+              <label for="settings-app-id">Application Identifier</label>
+              <input id="settings-app-id" type="text" class="form-input" value="com.custom.my-cli-tool" pattern="[a-zA-Z0-9._-]+" required />
+              <p class="form-help">Letters, numbers, dots, underscores, and hyphens only.</p>
+            </div>
+            <div class="form-group">
+              <label for="settings-theme">Color Theme</label>
+              <select id="settings-theme" class="form-select">
+                <option value="auto">Auto (match system)</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </div>
+            <p id="settings-error" class="form-error" role="alert" hidden></p>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-secondary" type="button" data-modal-close>Cancel</button>
+            <button class="btn btn-primary" type="submit">Apply Settings</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script>
+(function (global) {
+  'use strict';
+
+  /* ============================================================== */
+  /* 1. CONFIG (Single Source of Truth — hydrated from #ai-manifest)*/
+  /* ============================================================== */
+  const INITIAL_CONFIG = {"appId":"com.custom.my-cli-tool","appName":"My CLI Tool","version":"2.0.0","storagePrefix":"com_custom_my-cli-tool:","debug":false,"defaults":{"counter":0,"inputValue":"Starter Project","theme":"auto","lastUpdated":"Ready"}};
+  function readManifest() {
+    try {
+      const el = document.getElementById('ai-manifest');
+      if (!el || !el.textContent) return null;
+      const parsed = JSON.parse(el.textContent);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  const Manifest = readManifest();
+  const manifestDefaults = Manifest && Manifest.defaults && typeof Manifest.defaults === 'object'
+    ? Manifest.defaults
+    : {};
+  const bloodMeta = Manifest && Manifest.blood && typeof Manifest.blood === 'object'
+    ? Manifest.blood
+    : {};
+  const Config = Object.freeze({
+    ...INITIAL_CONFIG,
+    appId: (Manifest && typeof Manifest.appId === 'string' && Manifest.appId.trim()) || INITIAL_CONFIG.appId,
+    appName: (Manifest && typeof Manifest.name === 'string' && Manifest.name.trim()) || INITIAL_CONFIG.appName,
+    version: (Manifest && typeof Manifest.version === 'string' && Manifest.version.trim()) || INITIAL_CONFIG.version,
+    storagePrefix: (Manifest && typeof Manifest.storagePrefix === 'string' && Manifest.storagePrefix) || INITIAL_CONFIG.storagePrefix,
+    wasmDefaultUrl: (typeof bloodMeta.wasmDefaultUrl === 'string' && bloodMeta.wasmDefaultUrl.trim()) || './app.wasm',
+    defaults: Object.freeze({ ...INITIAL_CONFIG.defaults, ...manifestDefaults }),
+  });
+
+  /* ============================================================== */
+  /* 2. DOM (Safe Element Helpers — ZERO innerHTML)                 */
+  /* ============================================================== */
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const DOM_PROP_KEYS = new Set(['value', 'checked', 'selected', 'disabled', 'hidden', 'readOnly', 'multiple']);
+
+  const Dom = {
+    $(selector, root = document) {
+      return root ? root.querySelector(selector) : null;
+    },
+    $$(selector, root = document) {
+      return root ? Array.from(root.querySelectorAll(selector)) : [];
+    },
+    escapeHtml(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    },
+    safeUrl(raw) {
+      try {
+        const parsed = new URL(String(raw ?? ''), global.location.href);
+        return ['http:', 'https:', 'mailto:'].includes(parsed.protocol) ? parsed.href : '#';
+      } catch {
+        return '#';
+      }
+    },
+    h(tag, attrs, ...children) {
+      const el = document.createElement(tag);
+      if (attrs && typeof attrs === 'object') {
+        for (const [key, val] of Object.entries(attrs)) {
+          if (val === null || val === undefined || val === false) continue;
+          if (key === 'class' || key === 'className') el.className = String(val);
+          else if (key === 'style' && typeof val === 'object') {
+            Object.assign(el.style, val);
+          } else if (key === 'dataset' && typeof val === 'object') {
+            for (const [dk, dv] of Object.entries(val)) {
+              if (dv !== null && dv !== undefined) el.dataset[dk] = String(dv);
+            }
+          } else if (key.startsWith('on') && typeof val === 'function') {
+            el.addEventListener(key.slice(2).toLowerCase(), val);
+          } else if (DOM_PROP_KEYS.has(key) && key in el) {
+            el[key] = val;
+          } else if (val === true) el.setAttribute(key, '');
+          else el.setAttribute(key, String(val));
+        }
+      }
+      for (const child of children.flat()) {
+        if (child === null || child === undefined || child === false) continue;
+        el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+      }
+      return el;
+    },
+    svg(tag, attrs, ...children) {
+      const el = document.createElementNS(SVG_NS, tag);
+      if (attrs && typeof attrs === 'object') {
+        for (const [key, val] of Object.entries(attrs)) {
+          if (val !== null && val !== undefined && val !== false) el.setAttribute(key, String(val));
+        }
+      }
+      for (const child of children.flat()) {
+        if (child instanceof Node) el.appendChild(child);
+      }
+      return el;
+    },
+  };
+
+  /* ============================================================== */
+  /* 3. EVENTS (Isolated Pub/Sub Bus)                               */
+  /* ============================================================== */
+  function createEventBus() {
+    const map = new Map();
+    return {
+      on(event, listener) {
+        if (typeof listener !== 'function') return () => {};
+        let set = map.get(event);
+        if (!set) {
+          set = new Set();
+          map.set(event, set);
+        }
+        set.add(listener);
+        return () => this.off(event, listener);
+      },
+      once(event, listener) {
+        const unsubscribe = this.on(event, (payload) => {
+          unsubscribe();
+          listener(payload);
+        });
+        return unsubscribe;
+      },
+      off(event, listener) {
+        const set = map.get(event);
+        if (set) {
+          set.delete(listener);
+          if (set.size === 0) map.delete(event);
+        }
+      },
+      emit(event, payload) {
+        const set = map.get(event);
+        if (!set) return;
+        for (const listener of Array.from(set)) {
+          try {
+            listener(payload);
+          } catch (err) {
+            Errors.capture(err, 'event:' + event);
+          }
+        }
+      },
+    };
+  }
+  const Events = createEventBus();
+
+  /* ============================================================== */
+  /* 4. ERRORS (Global Capture + Ring Buffer + Banner)              */
+  /* ============================================================== */
+  const MAX_ERRORS = 20;
+  const errorHistory = [];
+  let errorBannerBound = false;
+
+  const Errors = {
+    capture(err, source = 'runtime') {
+      const message = err instanceof Error ? err.message : String(err ?? 'Unknown error');
+      const entry = {
+        time: new Date().toISOString(),
+        source,
+        message,
+        stack: err instanceof Error ? err.stack || '' : '',
+      };
+      errorHistory.push(entry);
+      if (errorHistory.length > MAX_ERRORS) errorHistory.shift();
+      console.error('[App:' + source + ']', err);
+      this.report(source + ': ' + message);
+      Events.emit('app:error', entry);
+    },
+    report(message) {
+      const banner = Dom.$('#runtime-error-banner');
+      const text = Dom.$('#runtime-error-message');
+      if (banner && text) {
+        text.textContent = message;
+        text.title = message;
+        banner.hidden = false;
+      }
+    },
+    getHistory() {
+      return errorHistory.slice();
+    },
+    clear() {
+      errorHistory.length = 0;
+      const banner = Dom.$('#runtime-error-banner');
+      if (banner) banner.hidden = true;
+    },
+    bindGlobal() {
+      if (errorBannerBound) return;
+      errorBannerBound = true;
+      global.addEventListener('error', (event) => {
+        this.capture(event.error || event.message, 'window.error');
+      });
+      global.addEventListener('unhandledrejection', (event) => {
+        this.capture(event.reason, 'unhandledrejection');
+      });
+      Dom.$('#runtime-error-dismiss')?.addEventListener('click', () => {
+        const banner = Dom.$('#runtime-error-banner');
+        if (banner) banner.hidden = true;
+      });
+    },
+  };
+
+  /* ============================================================== */
+  /* 5. STORAGE (Namespaced, EAFP-Safe, Corrupt-Entry Recovery)     */
+  /* ============================================================== */
+  const memoryFallback = new Map();
+  const keyOf = (key) => Config.storagePrefix + key;
+
+  function canUseLocalStorage() {
+    try {
+      const probe = keyOf('__probe__');
+      global.localStorage.setItem(probe, '1');
+      global.localStorage.removeItem(probe);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const hasLocalStorage = canUseLocalStorage();
+
+  const Storage = {
+    get(key, defaultValue = null) {
+      const fullKey = keyOf(key);
+      if (hasLocalStorage) {
+        try {
+          const raw = global.localStorage.getItem(fullKey);
+          if (raw === null) return defaultValue;
+          return JSON.parse(raw);
+        } catch {
+          try { global.localStorage.removeItem(fullKey); } catch { /* ignore */ }
+          return defaultValue;
+        }
+      }
+      return memoryFallback.has(fullKey) ? memoryFallback.get(fullKey) : defaultValue;
+    },
+    set(key, value) {
+      const fullKey = keyOf(key);
+      if (value === undefined) {
+        this.remove(key);
+        return true;
+      }
+      if (hasLocalStorage) {
+        try {
+          global.localStorage.setItem(fullKey, JSON.stringify(value));
+          return true;
+        } catch (err) {
+          memoryFallback.set(fullKey, value);
+          if (Config.debug) Errors.capture(err, 'storage.set');
+          return false;
+        }
+      }
+      memoryFallback.set(fullKey, value);
+      return true;
+    },
+    remove(key) {
+      const fullKey = keyOf(key);
+      memoryFallback.delete(fullKey);
+      if (hasLocalStorage) {
+        try { global.localStorage.removeItem(fullKey); } catch { /* ignore */ }
+      }
+    },
+    has(key) {
+      const fullKey = keyOf(key);
+      if (hasLocalStorage) {
+        try { return global.localStorage.getItem(fullKey) !== null; } catch { /* fall through */ }
+      }
+      return memoryFallback.has(fullKey);
+    },
+    keys() {
+      const prefixLen = Config.storagePrefix.length;
+      const out = new Set();
+      if (hasLocalStorage) {
+        try {
+          for (let i = 0; i < global.localStorage.length; i += 1) {
+            const k = global.localStorage.key(i);
+            if (k && k.startsWith(Config.storagePrefix)) out.add(k.slice(prefixLen));
+          }
+        } catch { /* ignore */ }
+      }
+      for (const k of memoryFallback.keys()) {
+        if (k.startsWith(Config.storagePrefix)) out.add(k.slice(prefixLen));
+      }
+      return Array.from(out);
+    },
+    clear() {
+      for (const k of this.keys()) this.remove(k);
+    },
+  };
+
+  /* ============================================================== */
+  /* 6. STATE (Immutable Snapshot Store + Error Isolation)          */
+  /* ============================================================== */
+  function createStore(initial) {
+    let current = Object.freeze({ ...initial });
+    const listeners = new Set();
+
+    function notify(next, prev, changedKeys) {
+      for (const entry of Array.from(listeners)) {
+        if (entry.keys && !changedKeys.some((k) => entry.keys.has(k))) continue;
+        try {
+          entry.fn(next, prev, changedKeys);
+        } catch (err) {
+          Errors.capture(err, 'state.listener');
+        }
+      }
+    }
+
+    return {
+      get(key) {
+        return key === undefined ? current : current[key];
+      },
+      snapshot() {
+        return { ...current };
+      },
+      subscribe(fn, keys) {
+        if (typeof fn !== 'function') return () => {};
+        const entry = { fn, keys: Array.isArray(keys) ? new Set(keys) : null };
+        listeners.add(entry);
+        return () => listeners.delete(entry);
+      },
+      update(patchOrFn) {
+        const patch = typeof patchOrFn === 'function' ? patchOrFn(current) : patchOrFn;
+        if (!patch || typeof patch !== 'object') return false;
+        const changedKeys = [];
+        const draft = { ...current };
+        for (const [k, v] of Object.entries(patch)) {
+          if (!Object.is(draft[k], v)) {
+            draft[k] = v;
+            changedKeys.push(k);
+          }
+        }
+        if (changedKeys.length === 0) return false;
+        const prev = current;
+        current = Object.freeze(draft);
+        notify(current, prev, changedKeys);
+        return true;
+      },
+      reset() {
+        this.update({ ...initial });
+      },
+    };
+  }
+
+  const savedTheme = Storage.get('theme', Config.defaults.theme);
+  const State = createStore({
+    appName: Storage.get('settings_appName', Config.appName),
+    appId: Storage.get('settings_appId', Config.appId),
+    counter: Number(Storage.get('counter', Config.defaults.counter)) || 0,
+    inputValue: String(Storage.get('inputValue', Config.defaults.inputValue)),
+    lastUpdated: String(Storage.get('lastUpdated', Config.defaults.lastUpdated)),
+    theme: savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'auto' ? savedTheme : 'auto',
+  });
+
+  /* ============================================================== */
+  /* 7. THEME (Light / Dark / Auto + Live OS Listener + SVG Icons)  */
+  /* ============================================================== */
+  const THEME_SHAPES = {
+    sun: () => [
+      Dom.svg('circle', { cx: 12, cy: 12, r: 4 }),
+      Dom.svg('path', { d: 'M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41' }),
+    ],
+    moon: () => [
+      Dom.svg('path', { d: 'M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z' }),
+    ],
+    auto: () => [
+      Dom.svg('rect', { x: 2, y: 3, width: 20, height: 14, rx: 2 }),
+      Dom.svg('path', { d: 'M8 21h8M12 17v4' }),
+    ],
+  };
+
+  const mediaDark = global.matchMedia ? global.matchMedia('(prefers-color-scheme: dark)') : null;
+
+  const Theme = {
+    get() {
+      return State.get('theme');
+    },
+    resolved() {
+      const pref = this.get();
+      if (pref === 'dark' || pref === 'light') return pref;
+      return mediaDark && mediaDark.matches ? 'dark' : 'light';
+    },
+    apply(pref) {
+      const valid = pref === 'light' || pref === 'dark' || pref === 'auto' ? pref : 'auto';
+      const isDark = valid === 'dark' || (valid === 'auto' && Boolean(mediaDark && mediaDark.matches));
+      const root = document.documentElement;
+      root.dataset.theme = isDark ? 'dark' : 'light';
+      root.dataset.themePref = valid;
+      root.classList.toggle('dark', isDark);
+      root.classList.toggle('light', !isDark);
+
+      const btn = Dom.$('#theme-toggle');
+      const icon = Dom.$('#theme-icon');
+      const next = valid === 'light' ? 'dark' : valid === 'dark' ? 'auto' : 'light';
+      if (icon) {
+        const key = valid === 'auto' ? 'auto' : isDark ? 'sun' : 'moon';
+        icon.replaceChildren(...THEME_SHAPES[key]());
+      }
+      if (btn) {
+        btn.setAttribute('aria-label', 'Theme: ' + valid + '. Switch to ' + next + '.');
+        btn.setAttribute('title', 'Theme: ' + valid + ' (click for ' + next + ')');
+      }
+    },
+    set(pref) {
+      const valid = pref === 'light' || pref === 'dark' || pref === 'auto' ? pref : 'auto';
+      State.update({ theme: valid });
+      Storage.set('theme', valid);
+      this.apply(valid);
+      Events.emit('theme:change', { pref: valid, resolved: this.resolved() });
+    },
+    cycle() {
+      const cur = this.get();
+      const next = cur === 'light' ? 'dark' : cur === 'dark' ? 'auto' : 'light';
+      this.set(next);
+      return next;
+    },
+    init() {
+      this.apply(this.get());
+      if (mediaDark) {
+        const onMediaChange = () => {
+          if (this.get() === 'auto') this.apply('auto');
+        };
+        if (typeof mediaDark.addEventListener === 'function') mediaDark.addEventListener('change', onMediaChange);
+        else if (typeof mediaDark.addListener === 'function') mediaDark.addListener(onMediaChange);
+      }
+      Dom.$('#theme-toggle')?.addEventListener('click', () => {
+        const next = this.cycle();
+        UI.toast('Theme set to ' + next, { type: 'info', duration: 1800 });
+      });
+    },
+  };
+
+  /* ============================================================== */
+  /* 8. BRIDGE (Unified Browser / pywebview / PyQt5 Adapter)        */
+  /* ============================================================== */
+  let pyqtApi = null;
+  let bridgeReadyPromise = null;
+
+  function detectSync() {
+    if (global.pywebview && global.pywebview.api) return 'pywebview';
+    if (pyqtApi) return 'pyqt';
+    return 'browser';
+  }
+
+  function initPyQt() {
+    return new Promise((resolve) => {
+      if (!(global.qt && global.qt.webChannelTransport && typeof global.QWebChannel === 'function')) {
+        resolve(false);
+        return;
+      }
+      try {
+        new global.QWebChannel(global.qt.webChannelTransport, (channel) => {
+          const obj = channel && channel.objects ? (channel.objects.pyBundle || Object.values(channel.objects)[0]) : null;
+          if (obj) {
+            pyqtApi = obj;
+            resolve(true);
+          } else {
+            resolve(false);
+          }
+        });
+      } catch (err) {
+        Errors.capture(err, 'bridge.pyqt');
+        resolve(false);
+      }
+    });
+  }
+
+  function updateBridgeLabel() {
+    const label = Dom.$('#bridge-info');
+    if (label) {
+      label.textContent =
+        Bridge.kind === 'browser' ? 'Runtime: Browser' : 'Runtime: Desktop (' + Bridge.kind + ')';
+    }
+  }
+
+  const Bridge = {
+    kind: 'browser',
+    ready: false,
+    whenReady(timeoutMs = 1500) {
+      if (this.ready) return Promise.resolve(this.kind);
+      if (bridgeReadyPromise) return bridgeReadyPromise;
+
+      bridgeReadyPromise = new Promise((resolve) => {
+        let settled = false;
+        let timerId = null;
+        const onPywebviewReady = () => finish('pywebview');
+        const finish = (kind) => {
+          if (settled) return;
+          settled = true;
+          if (timerId !== null) clearTimeout(timerId);
+          global.removeEventListener('pywebviewready', onPywebviewReady);
+          this.kind = kind;
+          this.ready = true;
+          updateBridgeLabel();
+          Events.emit('bridge:ready', { kind });
+          resolve(kind);
+        };
+
+        const syncKind = detectSync();
+        if (syncKind !== 'browser') {
+          finish(syncKind);
+          return;
+        }
+
+        global.addEventListener('pywebviewready', onPywebviewReady, { once: true });
+
+        initPyQt().then((ok) => {
+          if (ok) finish('pyqt');
+        });
+
+        timerId = setTimeout(() => {
+          finish(detectSync());
+        }, timeoutMs);
+      });
+
+      return bridgeReadyPromise;
+    },
+    isAvailable(method) {
+      if (this.kind === 'pywebview') {
+        return Boolean(global.pywebview && global.pywebview.api && typeof global.pywebview.api[method] === 'function');
+      }
+      if (this.kind === 'pyqt') {
+        return Boolean(pyqtApi && typeof pyqtApi[method] === 'function');
+      }
+      return false;
+    },
+    async call(method, ...args) {
+      if (!this.ready) await this.whenReady(500);
+      if (this.kind === 'pywebview' && this.isAvailable(method)) {
+        try {
+          return await global.pywebview.api[method](...args);
+        } catch (err) {
+          Errors.capture(err, 'bridge.pywebview.' + method);
+          return null;
+        }
+      }
+      if (this.kind === 'pyqt' && this.isAvailable(method)) {
+        return await new Promise((resolve) => {
+          try {
+            const ret = pyqtApi[method](...args, (result) => resolve(result));
+            if (ret && typeof ret.then === 'function') {
+              ret.then(resolve).catch((err) => {
+                Errors.capture(err, 'bridge.pyqt.' + method);
+                resolve(null);
+              });
+            }
+          } catch (err) {
+            Errors.capture(err, 'bridge.pyqt.' + method);
+            resolve(null);
+          }
+        });
+      }
+      if (Config.debug) console.log('[Bridge browser fallback]', method, args);
+      return null;
+    },
+  };
+
+  /* ============================================================== */
+  /* 8b. BLOOD (WASM Module Loader + Native Bridge Fallback)        */
+  /* ============================================================== */
+  let bloodInstance = null;
+  let bloodSource = '';
+  let bloodStatus = 'fallback';
+
+  function updateBloodLabels() {
+    const statusEl = Dom.$('#blood-status-label');
+    const footerEl = Dom.$('#blood-footer-info');
+    const resetBtn = Dom.$('#blood-reset-btn');
+    if (bloodStatus === 'ready' && bloodInstance) {
+      const count = Object.keys(bloodInstance.exports || {}).filter(
+        (k) => typeof bloodInstance.exports[k] === 'function'
+      ).length;
+      if (statusEl) {
+        statusEl.textContent =
+          'Loaded Blood WASM (' + bloodSource + ') — ' + count + ' exported function' + (count === 1 ? '' : 's') + '.';
+      }
+      if (footerEl) footerEl.textContent = 'Blood: WASM';
+      if (resetBtn) resetBtn.hidden = false;
+    } else if (bloodStatus === 'loading') {
+      if (statusEl) statusEl.textContent = 'Loading Blood WASM module…';
+      if (footerEl) footerEl.textContent = 'Blood: Loading';
+    } else if (Bridge.kind !== 'browser') {
+      if (statusEl) {
+        statusEl.textContent =
+          'Connected to native bridge (' + Bridge.kind + ') — Blood calls forward via App.Bridge.';
+      }
+      if (footerEl) footerEl.textContent = 'Blood: Bridge';
+      if (resetBtn) resetBtn.hidden = true;
+    } else {
+      if (statusEl) {
+        statusEl.textContent =
+          'Fallback mode (load compiled .wasm from src/main.bl or attach native bridge).';
+      }
+      if (footerEl) footerEl.textContent = 'Blood: Fallback';
+      if (resetBtn) resetBtn.hidden = true;
+    }
+  }
+
+  const Blood = {
+    get status() {
+      return bloodStatus;
+    },
+    isReady() {
+      return bloodStatus === 'ready' && Boolean(bloodInstance);
+    },
+    getStatus() {
+      return {
+        status: bloodStatus,
+        source: bloodSource,
+        exports: this.listExports(),
+        bridgeKind: Bridge.kind,
+      };
+    },
+    listExports() {
+      if (!bloodInstance || !bloodInstance.exports) return [];
+      return Object.keys(bloodInstance.exports).filter(
+        (k) => typeof bloodInstance.exports[k] === 'function'
+      );
+    },
+    async loadWasm(source, imports = {}) {
+      if (typeof WebAssembly === 'undefined') {
+        bloodStatus = 'fallback';
+        updateBloodLabels();
+        return false;
+      }
+      bloodStatus = 'loading';
+      updateBloodLabels();
+      try {
+        let bytes;
+        let label = 'inline.wasm';
+        if (typeof source === 'string') {
+          label = source;
+          const res = await fetch(source);
+          if (!res.ok) throw new Error('HTTP ' + res.status + ' loading ' + source);
+          bytes = await res.arrayBuffer();
+        } else if (source instanceof ArrayBuffer) {
+          bytes = source;
+        } else if (ArrayBuffer.isView(source)) {
+          bytes = source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
+        } else if (source && typeof source.arrayBuffer === 'function') {
+          label = source.name || label;
+          bytes = await source.arrayBuffer();
+        } else {
+          throw new Error('Unsupported WASM source');
+        }
+        const { instance } = await WebAssembly.instantiate(bytes, imports);
+        bloodInstance = instance;
+        bloodSource = label;
+        bloodStatus = 'ready';
+        updateBloodLabels();
+        Events.emit('blood:ready', this.getStatus());
+        return true;
+      } catch (err) {
+        bloodInstance = null;
+        bloodSource = '';
+        bloodStatus = 'fallback';
+        updateBloodLabels();
+        if (Config.debug) Errors.capture(err, 'blood.loadWasm');
+        Events.emit('blood:fallback', { reason: err instanceof Error ? err.message : String(err) });
+        return false;
+      }
+    },
+    async call(fnName, ...args) {
+      if (this.isReady() && typeof bloodInstance.exports[fnName] === 'function') {
+        try {
+          return bloodInstance.exports[fnName](...args);
+        } catch (err) {
+          Errors.capture(err, 'blood.call.' + fnName);
+          return null;
+        }
+      }
+      if (Bridge.isAvailable(fnName)) {
+        return Bridge.call(fnName, ...args);
+      }
+      return null;
+    },
+    async callNumber(fnName, ...args) {
+      if (this.isReady() && typeof bloodInstance.exports[fnName] === 'function') {
+        const fn = bloodInstance.exports[fnName];
+        let res;
+        try {
+          res = fn(...args);
+        } catch (err) {
+          if (args.length > 0 && args.every((a) => typeof a === 'number' && Number.isInteger(a))) {
+            try {
+              res = fn(...args.map((a) => BigInt(a)));
+            } catch (bigErr) {
+              Errors.capture(bigErr, 'blood.callNumber.' + fnName);
+              return null;
+            }
+          } else {
+            Errors.capture(err, 'blood.callNumber.' + fnName);
+            return null;
+          }
+        }
+        if (typeof res === 'bigint') {
+          const asNum = Number(res);
+          return Number.isSafeInteger(asNum) ? asNum : null;
+        }
+        return typeof res === 'number' && Number.isFinite(res) ? res : null;
+      }
+      const bridgeRes = await this.call(fnName, ...args);
+      if (typeof bridgeRes === 'bigint') {
+        const asNum = Number(bridgeRes);
+        return Number.isSafeInteger(asNum) ? asNum : null;
+      }
+      return typeof bridgeRes === 'number' && Number.isFinite(bridgeRes) ? bridgeRes : null;
+    },
+    async autoLoad(url) {
+      const proto = global.location && global.location.protocol;
+      if (proto !== 'http:' && proto !== 'https:') return false;
+      const target = url || Config.wasmDefaultUrl;
+      if (!target) return false;
+      return this.loadWasm(target);
+    },
+    reset() {
+      bloodInstance = null;
+      bloodSource = '';
+      bloodStatus = 'fallback';
+      updateBloodLabels();
+      Events.emit('blood:fallback', { reason: 'reset' });
+    },
+  };
+
+  Events.on('bridge:ready', () => updateBloodLabels());
+
+  /* ============================================================== */
+  /* 9. UI (Capped Toasts + Accessible Modal Manager)               */
+  /* ============================================================== */
+  const MAX_TOASTS = 4;
+  const modalStack = [];
+  let lastFocusedElement = null;
+  let previousBodyOverflow = '';
+
+  function getFocusable(container) {
+    return Dom.$$('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])', container)
+      .filter((el) => el.getClientRects().length > 0 && !el.hidden);
+  }
+
+  const UI = {
+    toast(message, options = {}) {
+      const container = Dom.$('#toast-container');
+      if (!container) return;
+      const type = typeof options === 'string' ? options : (options.type || 'info');
+      const duration = typeof options === 'number' ? options : (options.duration ?? 2800);
+
+      while (container.children.length >= MAX_TOASTS) {
+        container.firstElementChild?.remove();
+      }
+
+      const item = Dom.h('div', { class: 'toast', dataset: { type } },
+        Dom.h('span', {}, String(message))
+      );
+      const dismiss = () => {
+        item.classList.add('toast-exit');
+        setTimeout(() => item.remove(), 180);
+      };
+      item.append(Dom.h('button', {
+        type: 'button',
+        class: 'btn-close',
+        'aria-label': 'Dismiss notification',
+        onClick: dismiss,
+      }, '×'));
+      container.append(item);
+      if (duration > 0) setTimeout(dismiss, duration);
+    },
+    openModal(id) {
+      const el = Dom.$('#' + id);
+      if (!el || !el.hidden) return false;
+      if (modalStack.length === 0) {
+        lastFocusedElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        previousBodyOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+      }
+      el.hidden = false;
+      modalStack.push(id);
+      const bodyControl = Dom.$('input:not([disabled]), select:not([disabled]), textarea:not([disabled])', el);
+      const focusable = getFocusable(el);
+      const target = bodyControl || focusable[0];
+      if (target) target.focus();
+      Events.emit('modal:open', { id });
+      return true;
+    },
+    closeModal(id) {
+      const targetId = id || modalStack[modalStack.length - 1];
+      if (!targetId) return false;
+      const el = Dom.$('#' + targetId);
+      if (!el || el.hidden) return false;
+      el.hidden = true;
+      const idx = modalStack.indexOf(targetId);
+      if (idx !== -1) modalStack.splice(idx, 1);
+      if (modalStack.length === 0) {
+        document.body.style.overflow = previousBodyOverflow;
+        previousBodyOverflow = '';
+        if (lastFocusedElement && document.contains(lastFocusedElement)) {
+          lastFocusedElement.focus();
+        }
+        lastFocusedElement = null;
+      }
+      Events.emit('modal:close', { id: targetId });
+      return true;
+    },
+    confirmModal(options = {}) {
+      const opts = typeof options === 'string' ? { message: options } : options;
+      const root = Dom.$('#modal-root') || document.body;
+      const id = 'confirm-modal-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+      const titleId = id + '-title';
+      return new Promise((resolve) => {
+        let settled = false;
+        const done = (result) => {
+          if (settled) return;
+          settled = true;
+          offClose();
+          this.closeModal(id);
+          backdrop.remove();
+          resolve(Boolean(result));
+        };
+        const offClose = Events.on('modal:close', (payload) => {
+          if (payload && payload.id === id) done(false);
+        });
+        const backdrop = Dom.h('div', { id, class: 'modal-backdrop', hidden: true },
+          Dom.h('div', { class: 'modal-card', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
+            Dom.h('div', { class: 'modal-header' },
+              Dom.h('h2', { id: titleId, class: 'modal-title' }, opts.title || 'Confirm Action'),
+              Dom.h('button', { type: 'button', class: 'btn-close', 'aria-label': 'Close dialog', onClick: () => done(false) }, '×')
+            ),
+            Dom.h('div', { class: 'modal-body' },
+              Dom.h('p', { class: 'text-secondary' }, opts.message || 'Are you sure you want to continue?')
+            ),
+            Dom.h('div', { class: 'modal-footer' },
+              Dom.h('button', { type: 'button', class: 'btn btn-secondary', onClick: () => done(false) }, opts.cancelText || 'Cancel'),
+              Dom.h('button', { type: 'button', class: 'btn btn-primary', onClick: () => done(true) }, opts.confirmText || 'Confirm')
+            )
+          )
+        );
+        root.append(backdrop);
+        this.openModal(id);
+      });
+    },
+    bindDelegatedHandlers() {
+      document.addEventListener('click', (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) return;
+        const opener = target.closest('[data-modal-open]');
+        if (opener) {
+          this.openModal(opener.getAttribute('data-modal-open'));
+          return;
+        }
+        const closer = target.closest('[data-modal-close]');
+        if (closer) {
+          const modal = closer.closest('.modal-backdrop');
+          this.closeModal(modal ? modal.id : undefined);
+          return;
+        }
+        if (target.classList.contains('modal-backdrop')) {
+          this.closeModal(target.id);
+        }
+      });
+
+      document.addEventListener('keydown', (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+          event.preventDefault();
+          Events.emit('app:save');
+          return;
+        }
+        if (event.key === 'Escape' && modalStack.length > 0) {
+          event.preventDefault();
+          this.closeModal();
+          return;
+        }
+        if (event.key === 'Tab' && modalStack.length > 0) {
+          const topEl = Dom.$('#' + modalStack[modalStack.length - 1]);
+          if (!topEl) return;
+          const focusable = getFocusable(topEl);
+          if (focusable.length === 0) return;
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
+      });
+    },
+  };
+
+  /* ============================================================== */
+  /* 10. MODULE REGISTRY (Hot-Swappable AI Extension Hook)          */
+  /* ============================================================== */
+  const registeredModules = new Map();
+  function registerModule(name, initFn) {
+    if (!name || typeof initFn !== 'function') return false;
+    if (registeredModules.has(name)) return false;
+    try {
+      const cleanup = initFn(App);
+      registeredModules.set(name, typeof cleanup === 'function' ? cleanup : () => {});
+      return true;
+    } catch (err) {
+      Errors.capture(err, 'module:' + name);
+      return false;
+    }
+  }
+  function unregisterModule(name) {
+    const cleanup = registeredModules.get(name);
+    if (!cleanup) return false;
+    registeredModules.delete(name);
+    try {
+      cleanup();
+    } catch (err) {
+      Errors.capture(err, 'module.cleanup:' + name);
+    }
+    return true;
+  }
+  function hasModule(name) {
+    return registeredModules.has(name);
+  }
+  function listModules() {
+    return Array.from(registeredModules.keys());
+  }
+
+  /* ============================================================== */
+  /* 10b. SELF-DIAGNOSTICS (Verify Restructured Projects)           */
+  /* ============================================================== */
+  function diagnose() {
+    const requiredSelectors = {
+      workspace: '[data-ai-slot="workspace"]',
+      modalRoot: '#modal-root',
+      toastRoot: '#toast-container',
+      errorBanner: '#runtime-error-banner',
+    };
+    const missingSlots = [];
+    for (const [key, sel] of Object.entries(requiredSelectors)) {
+      if (!Dom.$(sel)) missingSlots.push(key + ' (' + sel + ')');
+    }
+    const idCounts = new Map();
+    for (const el of Dom.$$('[id]')) {
+      idCounts.set(el.id, (idCounts.get(el.id) || 0) + 1);
+    }
+    const duplicateIds = Array.from(idCounts.entries())
+      .filter(([, count]) => count > 1)
+      .map(([id]) => id);
+    const warnings = [];
+    if (!Manifest) warnings.push('Missing or invalid script#ai-manifest JSON.');
+    if (!hasLocalStorage) warnings.push('localStorage unavailable; using in-memory fallback.');
+    if (duplicateIds.length > 0) warnings.push('Duplicate DOM IDs: ' + duplicateIds.join(', '));
+    return {
+      ok: missingSlots.length === 0 && duplicateIds.length === 0 && Boolean(Manifest),
+      appId: Config.appId,
+      appName: Config.appName,
+      version: Config.version,
+      storagePrefix: Config.storagePrefix,
+      hasManifest: Boolean(Manifest),
+      missingSlots,
+      duplicateIds,
+      modules: listModules(),
+      storageMode: hasLocalStorage ? 'localStorage' : 'memory',
+      bridge: { kind: Bridge.kind, ready: Bridge.ready },
+      blood: Blood.getStatus(),
+      errorCount: errorHistory.length,
+      warnings,
+    };
+  }
+
+  /* ============================================================== */
+  /* 11. PUBLIC API CONTRACT (window.App)                           */
+  /* ============================================================== */
+  const App = Object.freeze({
+    Config,
+    Dom,
+    Events,
+    Errors,
+    Storage,
+    State,
+    Theme,
+    Bridge,
+    Blood,
+    UI,
+    registerModule,
+    unregisterModule,
+    hasModule,
+    listModules,
+    diagnose,
+  });
+
+  global.App = App;
+
+  /* ============================================================== */
+  /* 12. BUILT-IN MODULES (Settings + Replaceable StarterFeature)   */
+  /* ============================================================== */
+  function initSettingsModule(app) {
+    const form = app.Dom.$('#settings-form');
+    const nameInput = app.Dom.$('#settings-app-name');
+    const idInput = app.Dom.$('#settings-app-id');
+    const themeSelect = app.Dom.$('#settings-theme');
+    const errEl = app.Dom.$('#settings-error');
+    const brandTitle = app.Dom.$('#brand-title');
+    const footerMeta = app.Dom.$('#footer-app-meta');
+
+    const syncChrome = (s) => {
+      document.title = s.appName;
+      if (brandTitle) brandTitle.textContent = s.appName;
+      if (footerMeta) footerMeta.textContent = s.appName + ' v' + app.Config.version;
+    };
+    syncChrome(app.State.get());
+    app.State.subscribe(syncChrome, ['appName']);
+
+    app.Events.on('modal:open', ({ id }) => {
+      if (id !== 'settings-modal') return;
+      if (nameInput) nameInput.value = app.State.get('appName');
+      if (idInput) idInput.value = app.State.get('appId');
+      if (themeSelect) themeSelect.value = app.State.get('theme');
+      if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+    });
+
+    form?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const nextName = (nameInput?.value || '').trim();
+      const nextId = (idInput?.value || '').trim();
+      const nextTheme = themeSelect?.value || 'auto';
+
+      if (!nextName) {
+        if (errEl) { errEl.textContent = 'Display Name is required.'; errEl.hidden = false; }
+        nameInput?.focus();
+        return;
+      }
+      if (!/^[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?$/.test(nextId)) {
+        if (errEl) { errEl.textContent = 'App ID must start and end with a letter/number (dots, underscores, hyphens allowed).'; errEl.hidden = false; }
+        idInput?.focus();
+        return;
+      }
+      if (errEl) errEl.hidden = true;
+      app.State.update({ appName: nextName, appId: nextId });
+      app.Storage.set('settings_appName', nextName);
+      app.Storage.set('settings_appId', nextId);
+      app.Theme.set(nextTheme);
+      app.UI.closeModal('settings-modal');
+      app.UI.toast('Settings saved', { type: 'success' });
+    });
+  }
+
+  /* Replace or delete [data-starter-demo] (#starter-card) when building your real app */
+  function initStarterFeature(app) {
+    const rootCard = app.Dom.$('[data-starter-demo], #starter-card');
+    if (!rootCard) return;
+    const inputEl = app.Dom.$('#project-input', rootCard);
+    const counterVal = app.Dom.$('#counter-val', rootCard);
+    const lastUpdated = app.Dom.$('#last-updated', rootCard);
+    const incBtn = app.Dom.$('#increment-btn', rootCard);
+    const saveBtn = app.Dom.$('#save-btn', rootCard);
+    const resetBtn = app.Dom.$('#reset-btn', rootCard);
+    const primaryBtn = app.Dom.$('#primary-action-btn');
+
+    let saveTimer = null;
+    const persistState = (silent) => {
+      const s = app.State.get();
+      app.Storage.set('inputValue', s.inputValue);
+      app.Storage.set('counter', s.counter);
+      app.Storage.set('lastUpdated', s.lastUpdated);
+      if (!silent) app.UI.toast('State saved locally', { type: 'success' });
+    };
+
+    const render = (s) => {
+      if (counterVal) counterVal.textContent = String(s.counter);
+      if (inputEl && inputEl.value !== s.inputValue) inputEl.value = s.inputValue;
+      if (lastUpdated) lastUpdated.textContent = s.lastUpdated;
+    };
+
+    render(app.State.get());
+    const offState = app.State.subscribe(render, ['counter', 'inputValue', 'lastUpdated']);
+
+    incBtn?.addEventListener('click', async () => {
+      const stamp = 'Updated ' + new Date().toLocaleTimeString();
+      const current = app.State.get('counter');
+      const fromBlood = await app.Blood.callNumber('next_counter', current);
+      const next = typeof fromBlood === 'number' ? fromBlood : current + 1;
+      app.State.update({ counter: next, lastUpdated: stamp });
+      persistState(true);
+    });
+
+    const wasmInput = app.Dom.$('#blood-wasm-input', rootCard);
+    const wasmResetBtn = app.Dom.$('#blood-reset-btn', rootCard);
+    wasmInput?.addEventListener('change', async (event) => {
+      const file = event.target && event.target.files ? event.target.files[0] : null;
+      if (!file) return;
+      const ok = await app.Blood.loadWasm(file);
+      app.UI.toast(
+        ok ? 'Loaded Blood WASM: ' + file.name : 'Could not load WASM module; staying in fallback mode.',
+        { type: ok ? 'success' : 'warning' }
+      );
+      event.target.value = '';
+    });
+    wasmResetBtn?.addEventListener('click', () => {
+      app.Blood.reset();
+      app.UI.toast('Unloaded Blood WASM module', { type: 'info' });
+    });
+
+    inputEl?.addEventListener('input', (event) => {
+      const stamp = 'Updated ' + new Date().toLocaleTimeString();
+      app.State.update({ inputValue: event.target.value, lastUpdated: stamp });
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => persistState(true), 250);
+    });
+
+    saveBtn?.addEventListener('click', () => {
+      clearTimeout(saveTimer);
+      persistState(false);
+    });
+
+    resetBtn?.addEventListener('click', () => {
+      clearTimeout(saveTimer);
+      app.State.update({
+        counter: app.Config.defaults.counter,
+        inputValue: app.Config.defaults.inputValue,
+        lastUpdated: app.Config.defaults.lastUpdated,
+      });
+      app.Storage.remove('counter');
+      app.Storage.remove('inputValue');
+      app.Storage.remove('lastUpdated');
+      app.UI.toast('Reset to defaults', { type: 'info' });
+    });
+
+    primaryBtn?.addEventListener('click', () => {
+      const label = app.State.get('inputValue').trim() || app.State.get('appName');
+      app.UI.toast('Executed action for "' + label + '"', { type: 'info' });
+    });
+
+    const offSave = app.Events.on('app:save', () => {
+      clearTimeout(saveTimer);
+      persistState(false);
+    });
+
+    return () => {
+      clearTimeout(saveTimer);
+      offState();
+      offSave();
+    };
+  }
+
+  /* ============================================================== */
+  /* 13. BOOTSTRAP                                                  */
+  /* ============================================================== */
+  function bootstrap() {
+    Errors.bindGlobal();
+    Theme.init();
+    UI.bindDelegatedHandlers();
+    registerModule('settings', initSettingsModule);
+    registerModule('starter', initStarterFeature);
+    Bridge.whenReady();
+    Events.emit('app:ready', { appId: Config.appId, version: Config.version });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrap, { once: true });
+  } else {
+    bootstrap();
+  }
+})(window);
+
+</script>
+</body>
+</html>

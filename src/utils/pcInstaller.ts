@@ -15,8 +15,16 @@ export async function getStandaloneHtmlContent(): Promise<string> {
     try {
       const resp = await fetch('/Fluke_Thermal_Studio.html', { cache: 'no-cache' });
       if (resp.ok) {
-        const text = await resp.text();
-        if (text.includes('<div id="root">') && !text.includes('src="/src/main.tsx"')) {
+        let text = await resp.text();
+        // Strip any hosting-proxy preview script that may be injected into served HTML responses
+        text = text.replace(
+          /<script\b[^>]*\bsrc=["']\/_aistudio-iframe\.js[^"']*["'][^>]*>\s*<\/script>/gi,
+          ''
+        );
+        const hasRoot = text.includes('<div id="root">');
+        const hasStandaloneMeta = /<meta\b[^>]*name=["']fluke-standalone["']/i.test(text);
+        const hasDevEntryScript = /<script\b[^>]*\bsrc=["']\/src\/main\.tsx["']/i.test(text);
+        if (hasRoot && (hasStandaloneMeta || !hasDevEntryScript)) {
           return text;
         }
       }

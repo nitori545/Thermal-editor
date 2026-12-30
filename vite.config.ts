@@ -35,6 +35,7 @@ export default defineConfig(() => {
             const builtHtml = path.resolve(rootDir, 'dist-html/index.html');
             const outPublic = path.resolve(rootDir, 'public/Fluke_Thermal_Studio.html');
             const svgPath = path.resolve(rootDir, 'public/icon.svg');
+            const appleIconPath = path.resolve(rootDir, 'public/apple-touch-icon.png');
             if (fs.existsSync(builtHtml)) {
               fs.mkdirSync(path.dirname(outPublic), {recursive: true});
               let html = fs.readFileSync(builtHtml, 'utf8');
@@ -42,9 +43,29 @@ export default defineConfig(() => {
                 const svgB64 = fs.readFileSync(svgPath).toString('base64');
                 html = html.replace(
                   'href="/icon.svg"',
-                  `href="data:image/svg+xml;base64,${svgB64}"`
+                  () => `href="data:image/svg+xml;base64,${svgB64}"`
                 );
               }
+              if (fs.existsSync(appleIconPath)) {
+                const pngB64 = fs.readFileSync(appleIconPath).toString('base64');
+                html = html.replace(
+                  'href="/apple-touch-icon.png"',
+                  () => `href="data:image/png;base64,${pngB64}"`
+                );
+              }
+              if (!/<meta\b[^>]*name=["']fluke-standalone["']/i.test(html)) {
+                const headCloseIdx = html.lastIndexOf('</head>');
+                if (headCloseIdx !== -1) {
+                  html =
+                    html.slice(0, headCloseIdx) +
+                    '    <meta name="fluke-standalone" content="1" />\n  ' +
+                    html.slice(headCloseIdx);
+                }
+              }
+              html = html.replace(
+                '<script type="module" crossorigin>',
+                () => '<script type="module">'
+              );
               fs.writeFileSync(outPublic, html, 'utf8');
               fs.rmSync(path.resolve(rootDir, 'dist-html'), {recursive: true, force: true});
             }

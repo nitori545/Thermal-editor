@@ -30,6 +30,11 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+// Construct closing tags dynamically so HTML proxies cannot mistake JS strings in single-file bundles for document boundaries.
+function closeHtmlTag(tag: string): string {
+  return `<${String.fromCharCode(47)}${tag}>`;
+}
+
 export function renderAnnotatedThermalCanvas(
   item: WorkspaceItem,
   unit: ThermalUnit
@@ -328,7 +333,10 @@ export async function buildInspectionDocBlob(
             return prefix + replaceTokens(bodyInner, buildItemTokenMap(item, idx, unit));
           })
           .join('\n');
-        html = html.replace(bodyMatch[0], () => `<body${bodyMatch[1]}>${expanded}</body>`);
+        html = html.replace(
+          bodyMatch[0],
+          () => `<body${bodyMatch[1]}>${expanded}${closeHtmlTag('body')}`
+        );
       } else {
         html = items
           .map((item, idx) => {
@@ -339,7 +347,7 @@ export async function buildInspectionDocBlob(
       }
     } else if (/<\/body>/i.test(html)) {
       const joinedBlocks = pictureBlocks.join('\n');
-      html = html.replace(/<\/body>/i, () => `${joinedBlocks}\n</body>`);
+      html = html.replace(/<\/body>/i, () => `${joinedBlocks}\n${closeHtmlTag('body')}`);
     } else {
       html = `${html}\n${pictureBlocks.join('\n')}`;
     }
@@ -358,12 +366,12 @@ export async function buildInspectionDocBlob(
   <style>
     body { margin: 18pt; background: #ffffff; }
     table { border-collapse: collapse; }
-  </style>
-</head>
+  ${closeHtmlTag('style')}
+${closeHtmlTag('head')}
 <body>
   ${pictureBlocks.join('\n')}
-</body>
-</html>`;
+${closeHtmlTag('body')}
+${closeHtmlTag('html')}`;
 
   return new Blob(['\ufeff', docHtml], {
     type: 'application/msword;charset=utf-8',

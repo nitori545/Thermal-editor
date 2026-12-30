@@ -6,12 +6,6 @@ import {
   Download,
   FileArchive,
   Layers,
-  RotateCw,
-  RotateCcw,
-  FlipHorizontal,
-  FlipVertical,
-  SlidersHorizontal,
-  Sparkles,
   Trash2,
   X,
   FileText,
@@ -28,16 +22,24 @@ import {
 } from '../types/thermal';
 import { DEFAULT_DIGITAL_ENHANCE, getEnhancedDigitalRgba } from '../utils/digitalEnhance';
 import { ReportTemplate } from '../utils/docReport';
+import { createImageDataFromRgba, parseSafeNumber } from '../utils/download';
 import { PALETTE_LIST } from '../utils/palettes';
 import {
-  computeBoxStats,
   computeCalibratedMatrix,
   computeFrameStats,
-  EMISSIVITY_PRESETS,
+  convertFromC,
+  convertToC,
   formatTemp,
   unitSymbol,
 } from '../utils/radiometry';
-import { renderThermalRgba } from '../utils/is2';
+import {
+  drawDigitalOrPlaceholder,
+  drawThermalAnnotations,
+  renderThermalRgba,
+} from '../utils/thermalRender';
+import { BatchApplyOptions } from '../utils/workspaceOps';
+import { EmissivitySelect } from './shared/EmissivitySelect';
+import { TransformControls } from './shared/TransformControls';
 
 type BatchPreviewMode = 'thermal' | 'digital' | 'compare';
 
@@ -80,43 +82,17 @@ const BatchThumbnail: React.FC<BatchThumbnailProps> = ({ item, mode, unit }) => 
       1
     );
     ctx.putImageData(
-      new ImageData(new Uint8ClampedArray(rgba), item.doc.width, item.doc.height),
+      createImageDataFromRgba(rgba, item.doc.width, item.doc.height),
       0,
       0
     );
 
-    // Draw Box ROIs on thermal thumbnail so center/full-frame boxes are immediately visible
-    for (const box of item.boxes) {
-      const bx = Math.min(box.x1, box.x2);
-      const by = Math.min(box.y1, box.y2);
-      const bw = Math.abs(box.x2 - box.x1);
-      const bh = Math.abs(box.y2 - box.y1);
-      ctx.strokeStyle = '#F59E0B';
-      ctx.lineWidth = Math.max(1.5, Math.round(item.doc.width / 220));
-      ctx.strokeRect(bx, by, bw, bh);
-
-      const bStats = computeBoxStats(calibrated, item.doc.width, item.doc.height, box);
-      const fontSize = Math.max(11, Math.round(item.doc.width * 0.032));
-      ctx.font = `600 ${fontSize}px "IBM Plex Mono", monospace`;
-      const labelText = `${box.label} ${formatTemp(bStats.maxC, unit)}`;
-      const textW = ctx.measureText(labelText).width;
-      const labelH = fontSize + 6;
-      const labelY = by - labelH >= 0 ? by - labelH : by + 2;
-      ctx.fillStyle = 'rgba(7, 9, 14, 0.85)';
-      ctx.fillRect(bx, labelY, textW + 8, labelH);
-      ctx.fillStyle = '#FCD34D';
-      ctx.fillText(labelText, bx + 4, labelY + fontSize);
-
-      if (box.showHotColdPins) {
-        ctx.fillStyle = '#EF4444';
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(bStats.maxPoint.x, bStats.maxPoint.y, Math.max(3, item.doc.width * 0.01), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
+    drawThermalAnnotations(ctx, calibrated, item.doc.width, item.doc.height, unit, {
+      boxes: item.boxes,
+      lines: [],
+      spots: [],
+      compactLabels: true,
+    });
   }, [item, mode, unit]);
 
   const enhancedDigital = useMemo(
@@ -127,30 +103,13 @@ const BatchThumbnail: React.FC<BatchThumbnailProps> = ({ item, mode, unit }) => 
   useEffect(() => {
     const canvas = digCanvasRef.current;
     if (!canvas || mode === 'thermal') return;
-    canvas.width = item.doc.width;
-    canvas.height = item.doc.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    if (enhancedDigital.rgba) {
-      ctx.putImageData(
-        new ImageData(
-          new Uint8ClampedArray(enhancedDigital.rgba),
-          item.doc.width,
-          item.doc.height
-        ),
-        0,
-        0
-      );
-    } else {
-      ctx.fillStyle = '#111827';
-      ctx.fillRect(0, 0, item.doc.width, item.doc.height);
-      ctx.fillStyle = '#94A3B8';
-      ctx.font = '500 18px "IBM Plex Sans", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('No digital layer', item.doc.width / 2, item.doc.height / 2);
-      ctx.textAlign = 'left';
-    }
+    drawDigitalOrPlaceholder(
+      canvas,
+      enhancedDigital.rgba,
+      item.doc.width,
+      item.doc.height,
+      'No digital layer'
+    );
   }, [item, mode, enhancedDigital.rgba]);
 
   if (mode === 'compare') {
@@ -178,22 +137,6 @@ const BatchThumbnail: React.FC<BatchThumbnailProps> = ({ item, mode, unit }) => 
     <canvas ref={irCanvasRef} className="w-full h-full object-cover block bg-black" />
   );
 };
-
-export interface BatchApplyOptions {
-  targetIds: string[];
-  emissivity?: number;
-  reflectedTempC?: number;
-  paletteId?: PaletteId;
-  spanMode?: 'global' | 'current' | 'auto';
-  fusionMode?: FusionMode;
-  fusionAlpha?: number;
-  digitalEnhance?: DigitalEnhanceConfig;
-  alarms?: AlarmConfig;
-  cloneMarkers?: boolean;
-  defaultBoxAll?: boolean;
-  centerBoxRatio?: number;
-  transformOp?: 'rot_cw' | 'rot_ccw' | 'flip_h' | 'flip_v' | 'smooth' | 'sharpen';
-}
 
 interface BatchEditViewProps {
   items: WorkspaceItem[];
@@ -300,12 +243,15 @@ export const BatchEditView: React.FC<BatchEditViewProps> = ({
     );
   };
 
+  // Keep batch sidebar defaults synced when switching active item
+  useEffect(() => {
+    setBatchEmissivity(currentParams.emissivity);
+    setBatchReflC(currentParams.reflectedTempC);
+    setBatchPalette(currentPalette);
+  }, [activeItemId, currentParams.emissivity, currentParams.reflectedTempC, currentPalette]);
+
   const selectAll = () => setSelectedIds(items.map((i) => i.id));
   const selectNone = () => setSelectedIds([]);
-
-  const matchedPreset =
-    EMISSIVITY_PRESETS.find((p) => Math.abs(p.emissivity - batchEmissivity) < 0.005)?.id ??
-    'custom';
 
   return (
     <div
@@ -351,25 +297,11 @@ export const BatchEditView: React.FC<BatchEditViewProps> = ({
           <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
             1. Radiometric Parameters
           </div>
-          <div>
-            <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-              Material Emissivity Preset
-            </label>
-            <select
-              value={matchedPreset}
-              onChange={(e) => {
-                const found = EMISSIVITY_PRESETS.find((p) => p.id === e.target.value);
-                if (found && found.id !== 'custom') setBatchEmissivity(found.emissivity);
-              }}
-              className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
-            >
-              {EMISSIVITY_PRESETS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label} ({p.emissivity.toFixed(2)})
-                </option>
-              ))}
-            </select>
-          </div>
+          <EmissivitySelect
+            label="Material Emissivity Preset"
+            emissivity={batchEmissivity}
+            onSelectEmissivity={setBatchEmissivity}
+          />
 
           <div className="grid grid-cols-2 gap-2.5">
             <div>
@@ -383,7 +315,7 @@ export const BatchEditView: React.FC<BatchEditViewProps> = ({
                 step={0.01}
                 value={batchEmissivity}
                 onChange={(e) =>
-                  setBatchEmissivity(Math.max(0.1, Math.min(1.0, Number(e.target.value))))
+                  setBatchEmissivity(parseSafeNumber(e.target.value, batchEmissivity, 0.1, 1.0))
                 }
                 className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
               />
@@ -395,8 +327,14 @@ export const BatchEditView: React.FC<BatchEditViewProps> = ({
               <input
                 type="number"
                 step={0.5}
-                value={batchReflC}
-                onChange={(e) => setBatchReflC(Number(e.target.value))}
+                value={Number(convertFromC(batchReflC, unit).toFixed(1))}
+                onChange={(e) => {
+                  const parsed = parseSafeNumber(
+                    e.target.value,
+                    convertFromC(batchReflC, unit)
+                  );
+                  setBatchReflC(convertToC(parsed, unit));
+                }}
                 className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
               />
             </div>
@@ -579,64 +517,11 @@ export const BatchEditView: React.FC<BatchEditViewProps> = ({
           <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
             4. Batch Geometry &amp; Filters
           </div>
-          <div className="grid grid-cols-4 gap-1.5">
-            <button
-              type="button"
-              disabled={targetIds.length === 0}
-              onClick={() => onApplyBatch({ targetIds, transformOp: 'rot_ccw' })}
-              className="flex items-center justify-center gap-1 py-2 text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded cursor-pointer"
-              title="Rotate all selected 90° CCW"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={targetIds.length === 0}
-              onClick={() => onApplyBatch({ targetIds, transformOp: 'rot_cw' })}
-              className="flex items-center justify-center gap-1 py-2 text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded cursor-pointer"
-              title="Rotate all selected 90° CW"
-            >
-              <RotateCw className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={targetIds.length === 0}
-              onClick={() => onApplyBatch({ targetIds, transformOp: 'flip_h' })}
-              className="flex items-center justify-center py-2 text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded cursor-pointer"
-              title="Flip all selected horizontally"
-            >
-              <FlipHorizontal className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={targetIds.length === 0}
-              onClick={() => onApplyBatch({ targetIds, transformOp: 'flip_v' })}
-              className="flex items-center justify-center py-2 text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded cursor-pointer"
-              title="Flip all selected vertically"
-            >
-              <FlipVertical className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              disabled={targetIds.length === 0}
-              onClick={() => onApplyBatch({ targetIds, transformOp: 'smooth' })}
-              className="flex items-center justify-center gap-1.5 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded cursor-pointer"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Denoise</span>
-            </button>
-            <button
-              type="button"
-              disabled={targetIds.length === 0}
-              onClick={() => onApplyBatch({ targetIds, transformOp: 'sharpen' })}
-              className="flex items-center justify-center gap-1.5 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Sharpen</span>
-            </button>
-          </div>
+          <TransformControls
+            compact
+            disabled={targetIds.length === 0}
+            onTransform={(transformOp) => onApplyBatch({ targetIds, transformOp })}
+          />
         </div>
 
         {/* Batch Export */}

@@ -14,7 +14,11 @@ import {
   WorkspaceItem,
 } from '../types/thermal';
 import { getEnhancedDigitalRgba } from './digitalEnhance';
-import { PALETTES } from './palettes';
+import {
+  createUniqueFilename,
+  rgbaToPngBlob,
+  triggerDownload,
+} from './download';
 import {
   computeBoxStats,
   computeCalibratedMatrix,
@@ -23,6 +27,9 @@ import {
   formatTemp,
   samplePixelTemp,
 } from './radiometry';
+import { renderThermalRgba } from './thermalRender';
+
+export { renderThermalRgba, triggerDownload };
 
 export interface ParsedIs2Result {
   doc: ThermalDocument;
@@ -105,7 +112,6 @@ async function decodeImageBlobToRgba(
 
 function extractXmlValue(xml: string, tags: string[]): string | null {
   for (const tag of tags) {
-    // Match <Tag>value</Tag> or <Tag Value="value"/>
     const elemRe = new RegExp(`<${tag}[^>]*>([^<]+)</${tag}>`, 'i');
     const elemMatch = xml.match(elemRe);
     if (elemMatch && elemMatch[1]) return elemMatch[1].trim();
@@ -124,13 +130,25 @@ function extractXmlNumber(xml: string, tags: string[]): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
+function normalizeUnitInterval(val: number, min: number, max: number): number {
+  const scaled = val > 1 && val <= 100 ? val / 100 : val;
+  return Math.max(min, Math.min(max, scaled));
+}
+
+function normalizeXmlTempC(val: number): number {
+  // Some Fluke XML schemas store ambient/reflected temperatures in Kelvin (e.g., 295.15)
+  if (val > 180 && val < 450) {
+    return val - 273.15;
+  }
+  return val;
+}
+
 function inferDimensionsFromByteLength(byteLength: number): [number, number] | null {
   for (const [w, h] of KNOWN_RESOLUTIONS) {
     if (byteLength === w * h * 2 || byteLength === w * h * 4) {
       return [w, h];
     }
   }
-  // Check common header offsets (e.g. 4, 8, 12, 16, 32, 64, 128, 256 bytes)
   for (const [w, h] of KNOWN_RESOLUTIONS) {
     const u16Bytes = w * h * 2;
     if (byteLength > u16Bytes && byteLength - u16Bytes <= 512) {
@@ -163,7 +181,6 @@ function decodeRawU16ToCelsius(
     if (v > rawMax) rawMax = v;
   }
 
-  // 1. Explicit linear slope + offset
   if (
     hints.slope !== null &&
     hints.slope !== undefined &&
@@ -178,7 +195,6 @@ function decodeRawU16ToCelsius(
     return out;
   }
 
-  // 2. Explicit min/max calibration bounds from XML metadata
   if (
     hints.minTempC !== null &&
     hints.minTempC !== undefined &&
@@ -194,7 +210,6 @@ function decodeRawU16ToCelsius(
     return out;
   }
 
-  // 3. Centikelvin (e.g., 27315..42000 -> 0°C..147°C)
   if (rawMin >= 22000 && rawMax <= 65000) {
     for (let i = 0; i < count; i++) {
       out[i] = rawArr[i] * 0.01 - 273.15;
@@ -202,7 +217,6 @@ function decodeRawU16ToCelsius(
     return out;
   }
 
-  // 4. Decikelvin (e.g., 2200..6500 -> -53°C..376°C)
   if (rawMin >= 2200 && rawMax <= 6500) {
     for (let i = 0; i < count; i++) {
       out[i] = rawArr[i] * 0.1 - 273.15;
@@ -210,7 +224,6 @@ function decodeRawU16ToCelsius(
     return out;
   }
 
-  // 5. Fallback linear mapping to typical industrial inspection span (18°C..85°C)
   const denom = Math.max(1, rawMax - rawMin);
   for (let i = 0; i < count; i++) {
     out[i] = 18 + ((rawArr[i] - rawMin) / denom) * 67;
@@ -252,13 +265,23 @@ export async function parseIs2File(file: File): Promise<ParsedIs2Result> {
     const zip = await JSZip.loadAsync(buffer);
     const entries = Object.values(zip.files).filter((f) => !f.dir);
 
-    // 1. Check for Fluke Thermal Studio native lossless manifest
     const studioManifestFile = zip.file('studio_manifest.json');
     const studioF32File = zip.file('thermal_f32.bin');
     if (studioManifestFile && studioF32File) {
       const manifest: StudioIs2Manifest = JSON.parse(await studioManifestFile.async('string'));
       const f32Buf = await studioF32File.async('arraybuffer');
-      const baseTempsC = new Float32Array(f32Buf);
+      const expectedCount = Math.max(1, manifest.width * manifest.height);
+      const rawF32 = new Float32Array(
+        f32Buf.slice(0, Math.min(f32Buf.byteLength, expectedCount * 4))
+      );
+      const baseTempsC =
+        rawF32.length === expectedCount
+          ? rawF32
+          : (() => {
+              const padded = new Float32Array(expectedCount);
+              padded.set(rawF32.subarray(0, expectedCount));
+              return padded;
+            })();
 
       let visibleRgba: Uint8ClampedArray | null = null;
       const visEntry = zip.file('visible.png');
@@ -296,7 +319,6 @@ export async function parseIs2File(file: File): Promise<ParsedIs2Result> {
       };
     }
 
-    // 2. Standard Fluke SmartView / Connect ZIP-based .is2 archive
     let combinedXml = '';
     for (const entry of entries) {
       if (/\.(xml|txt|json)$/i.test(entry.name)) {
@@ -310,21 +332,30 @@ export async function parseIs2File(file: File): Promise<ParsedIs2Result> {
     const capturedAt =
       extractXmlValue(combinedXml, ['CaptureTime', 'DateTime', 'Timestamp', 'CreateTime']) ||
       new Date(file.lastModified).toISOString().slice(0, 19).replace('T', ' ');
-    const emissivity = extractXmlNumber(combinedXml, ['Emissivity', 'EmissivityValue']) ?? 0.95;
-    const reflectedTempC =
+    const rawEmissivity = extractXmlNumber(combinedXml, ['Emissivity', 'EmissivityValue']) ?? 0.95;
+    const emissivity = normalizeUnitInterval(rawEmissivity, 0.1, 1.0);
+    const reflectedTempC = normalizeXmlTempC(
       extractXmlNumber(combinedXml, [
         'ReflectedTemperature',
         'BackgroundTemperature',
         'BgTemp',
         'ReflectedTemp',
-      ]) ?? 22.0;
-    const ambientTempC =
-      extractXmlNumber(combinedXml, ['AmbientTemperature', 'AirTemperature']) ?? 22.0;
-    const humidityPct =
-      extractXmlNumber(combinedXml, ['RelativeHumidity', 'Humidity']) ?? 45;
-    const distanceM = extractXmlNumber(combinedXml, ['Distance', 'ObjectDistance']) ?? 1.5;
-    const transmission =
+      ]) ?? 22.0
+    );
+    const ambientTempC = normalizeXmlTempC(
+      extractXmlNumber(combinedXml, ['AmbientTemperature', 'AirTemperature']) ?? 22.0
+    );
+    const humidityPct = Math.max(
+      1,
+      Math.min(100, extractXmlNumber(combinedXml, ['RelativeHumidity', 'Humidity']) ?? 45)
+    );
+    const distanceM = Math.max(
+      0.1,
+      extractXmlNumber(combinedXml, ['Distance', 'ObjectDistance']) ?? 1.5
+    );
+    const rawTransmission =
       extractXmlNumber(combinedXml, ['Transmission', 'AtmosphericTransmission']) ?? 0.99;
+    const transmission = normalizeUnitInterval(rawTransmission, 0.5, 1.0);
 
     const xmlW = extractXmlNumber(combinedXml, ['ImageWidth', 'IRWidth', 'Width', 'Cols']);
     const xmlH = extractXmlNumber(combinedXml, ['ImageHeight', 'IRHeight', 'Height', 'Rows']);
@@ -333,14 +364,12 @@ export async function parseIs2File(file: File): Promise<ParsedIs2Result> {
     const minTempC = extractXmlNumber(combinedXml, ['MinTemp', 'MinTemperature', 'TempMin']);
     const maxTempC = extractXmlNumber(combinedXml, ['MaxTemp', 'MaxTemperature', 'TempMax']);
 
-    // Extract largest visual-light image inside the .is2 ZIP
     const imageEntries = entries
       .filter((e) => /\.(jpe?g|png|bmp)$/i.test(e.name) && !/thumb|ir/i.test(e.name))
       .sort((a, b) => a.name.length - b.name.length);
     const fallbackImgEntries = entries.filter((e) => /\.(jpe?g|png)$/i.test(e.name));
     const chosenVisEntry = imageEntries[0] || fallbackImgEntries[0] || null;
 
-    // Locate radiometric binary entry
     const binaryEntries = entries.filter(
       (e) =>
         !/\.(xml|txt|json|jpe?g|png|bmp|wav|mp3)$/i.test(e.name) &&
@@ -400,7 +429,7 @@ export async function parseIs2File(file: File): Promise<ParsedIs2Result> {
       );
       if (width === 0 || height === 0) {
         width = Math.min(480, decoded.width);
-        height = Math.round((width / decoded.width) * decoded.height);
+        height = Math.max(16, Math.round((width / decoded.width) * decoded.height));
         const rescaled = await decodeImageBlobToRgba(visBlob, width, height);
         visibleRgba = rescaled.rgba;
       } else {
@@ -408,7 +437,6 @@ export async function parseIs2File(file: File): Promise<ParsedIs2Result> {
       }
     }
 
-    // Fallback if archive only contained thermal/visual preview image without standard raw binary
     if (!baseTempsC && visibleRgba && width > 0 && height > 0) {
       baseTempsC = new Float32Array(width * height);
       const lo = minTempC ?? 18;
@@ -437,11 +465,11 @@ export async function parseIs2File(file: File): Promise<ParsedIs2Result> {
         height,
         baseTempsC,
         visibleRgba,
-        referenceEmissivity: Math.max(0.1, Math.min(1, emissivity)),
+        referenceEmissivity: emissivity,
         notes: `Imported Fluke .is2 archive (${entries.length} entries, ${width}×${height}).`,
       },
       params: {
-        emissivity: Math.max(0.1, Math.min(1, emissivity)),
+        emissivity,
         reflectedTempC,
         ambientTempC,
         humidityPct,
@@ -451,13 +479,12 @@ export async function parseIs2File(file: File): Promise<ParsedIs2Result> {
     };
   }
 
-  // Case B: Legacy Monolithic Binary .is2 Stream
+  // Legacy Monolithic Binary .is2 Stream
   const jpegRange = findEmbeddedJpegRange(bytes);
   let visibleRgba: Uint8ClampedArray | null = null;
   let width = 320;
   let height = 240;
 
-  // Attempt to match a known FPA array size before/after embedded JPEG
   let arrayOffset = -1;
   for (const [w, h] of KNOWN_RESOLUTIONS) {
     const needed = w * h * 2;
@@ -517,121 +544,26 @@ function escapeXml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function renderRgbaToPngBlob(
-  rgba: Uint8ClampedArray,
-  width: number,
-  height: number
-): Promise<Blob> {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return Promise.resolve(new Blob());
-  const imgData = new ImageData(new Uint8ClampedArray(rgba), width, height);
-  ctx.putImageData(imgData, 0, 0);
-  return new Promise((resolve) => {
-    canvas.toBlob((blob) => resolve(blob || new Blob()), 'image/png');
-  });
-}
-
-export function renderThermalRgba(
-  tempsC: Float32Array,
-  width: number,
-  height: number,
-  paletteId: PaletteId,
-  spanMinC: number,
-  spanMaxC: number,
-  alarms: AlarmConfig,
-  visibleRgba: Uint8ClampedArray | null,
-  fusionMode: FusionMode,
-  fusionAlpha: number
-): Uint8ClampedArray {
-  const out = new Uint8ClampedArray(width * height * 4);
-  const lut = PALETTES[paletteId].lut;
-  const denom = Math.max(0.001, spanMaxC - spanMinC);
-
-  const pipX0 = Math.round(width * 0.17);
-  const pipX1 = Math.round(width * 0.83);
-  const pipY0 = Math.round(height * 0.17);
-  const pipY1 = Math.round(height * 0.83);
-
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    for (let x = 0; x < width; x++) {
-      const i = row + x;
-      const t = tempsC[i];
-      const norm = Math.max(0, Math.min(1, (t - spanMinC) / denom));
-      const lutIdx = Math.round(norm * 255) * 3;
-      let irR = lut[lutIdx];
-      let irG = lut[lutIdx + 1];
-      let irB = lut[lutIdx + 2];
-
-      if (alarms.highEnabled && t >= alarms.highThresholdC) {
-        irR = 239;
-        irG = 38;
-        irB = 56;
-      } else if (alarms.lowEnabled && t <= alarms.lowThresholdC) {
-        irR = 14;
-        irG = 185;
-        irB = 245;
-      } else if (
-        alarms.isothermEnabled &&
-        Math.abs(t - alarms.isothermCenterC) <= alarms.isothermBandwidthC / 2
-      ) {
-        irR = 34;
-        irG = 211;
-        irB = 110;
-      }
-
-      let r = irR;
-      let g = irG;
-      let b = irB;
-
-      if (visibleRgba) {
-        const v4 = i * 4;
-        const vr = visibleRgba[v4];
-        const vg = visibleRgba[v4 + 1];
-        const vb = visibleRgba[v4 + 2];
-
-        if (fusionMode === 'visible') {
-          r = vr;
-          g = vg;
-          b = vb;
-        } else if (fusionMode === 'fusion') {
-          r = Math.round(vr * (1 - fusionAlpha) + irR * fusionAlpha);
-          g = Math.round(vg * (1 - fusionAlpha) + irG * fusionAlpha);
-          b = Math.round(vb * (1 - fusionAlpha) + irB * fusionAlpha);
-        } else if (fusionMode === 'pip') {
-          const inPip = x >= pipX0 && x <= pipX1 && y >= pipY0 && y <= pipY1;
-          if (!inPip) {
-            r = vr;
-            g = vg;
-            b = vb;
-          } else if (x === pipX0 || x === pipX1 || y === pipY0 || y === pipY1) {
-            r = 245;
-            g = 158;
-            b = 11;
-          }
-        }
-      }
-
-      const p4 = i * 4;
-      out[p4] = r;
-      out[p4 + 1] = g;
-      out[p4 + 2] = b;
-      out[p4 + 3] = 255;
-    }
-  }
-  return out;
-}
-
 /**
  * Builds a valid ZIP-based .is2 radiometric file containing Fluke XML metadata,
  * studio_manifest.json, float32 & centikelvin uint16 thermal arrays, visible layer, and preview PNG.
  */
 export async function buildIs2Blob(item: WorkspaceItem): Promise<Blob> {
-  const { doc, params, paletteId, autoScale, spanMinC, spanMaxC, fusionMode, fusionAlpha, digitalEnhance, alarms, spots, boxes, lines } =
-    item;
+  const {
+    doc,
+    params,
+    paletteId,
+    autoScale,
+    spanMinC,
+    spanMaxC,
+    fusionMode,
+    fusionAlpha,
+    digitalEnhance,
+    alarms,
+    spots,
+    boxes,
+    lines,
+  } = item;
   const calibrated = computeCalibratedMatrix(doc.baseTempsC, doc.referenceEmissivity, params);
   const stats = computeFrameStats(calibrated, doc.width, doc.height);
 
@@ -677,11 +609,8 @@ export async function buildIs2Blob(item: WorkspaceItem): Promise<Blob> {
     lines,
   };
   zip.file('studio_manifest.json', JSON.stringify(manifest, null, 2));
-
-  // Lossless float32 radiometric matrix
   zip.file('thermal_f32.bin', new Float32Array(doc.baseTempsC).buffer);
 
-  // Standard centikelvin uint16 array for external SmartView-style compatibility
   const u16 = new Uint16Array(calibrated.length);
   for (let i = 0; i < calibrated.length; i++) {
     u16[i] = Math.max(0, Math.min(65535, Math.round((calibrated[i] + 273.15) * 100)));
@@ -689,7 +618,7 @@ export async function buildIs2Blob(item: WorkspaceItem): Promise<Blob> {
   zip.file('thermal_u16.bin', u16.buffer);
 
   if (doc.visibleRgba) {
-    const visBlob = await renderRgbaToPngBlob(doc.visibleRgba, doc.width, doc.height);
+    const visBlob = await rgbaToPngBlob(doc.visibleRgba, doc.width, doc.height);
     zip.file('visible.png', visBlob);
   }
 
@@ -708,25 +637,14 @@ export async function buildIs2Blob(item: WorkspaceItem): Promise<Blob> {
     fusionMode,
     fusionAlpha
   );
-  const irBlob = await renderRgbaToPngBlob(irRgba, doc.width, doc.height);
+  const irBlob = await rgbaToPngBlob(irRgba, doc.width, doc.height);
   zip.file('preview_ir.png', irBlob);
 
   return zip.generateAsync({ type: 'blob' });
 }
 
-export function triggerDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
-}
-
 /**
  * Unpacks a .zip archive into virtual File objects for batch import.
- * If the archive contains .is2 containers (such as a Fluke batch archive or inspection bundle),
- * prioritizes those .is2 files to avoid duplicating preview PNGs.
  */
 export async function extractThermalFilesFromZip(zipFile: File): Promise<File[]> {
   const buffer = await zipFile.arrayBuffer();
@@ -769,10 +687,11 @@ export async function extractThermalFilesFromZip(zipFile: File): Promise<File[]>
  */
 export async function exportBatchIs2Zip(items: WorkspaceItem[]): Promise<void> {
   const zip = new JSZip();
+  const usedNames = new Set<string>();
   for (const item of items) {
     const is2Blob = await buildIs2Blob(item);
-    const cleanName = item.doc.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
-    zip.file(`${cleanName}.is2`, is2Blob);
+    const filename = createUniqueFilename(item.doc.name, '.is2', usedNames);
+    zip.file(filename, is2Blob);
   }
   const archive = await zip.generateAsync({ type: 'blob' });
   triggerDownload(archive, `fluke_batch_is2_${new Date().toISOString().slice(0, 10)}.zip`);
@@ -786,6 +705,7 @@ export async function exportBatchPngZip(
   unit: ThermalUnit
 ): Promise<void> {
   const zip = new JSZip();
+  const usedNames = new Set<string>();
   for (const item of items) {
     const calibrated = computeCalibratedMatrix(
       item.doc.baseTempsC,
@@ -808,9 +728,13 @@ export async function exportBatchPngZip(
       item.fusionMode,
       item.fusionAlpha
     );
-    const pngBlob = await renderRgbaToPngBlob(rgba, item.doc.width, item.doc.height);
-    const cleanName = item.doc.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
-    zip.file(`${cleanName}_${Math.round(stats.maxC)}${unit}.png`, pngBlob);
+    const pngBlob = await rgbaToPngBlob(rgba, item.doc.width, item.doc.height);
+    const filename = createUniqueFilename(
+      `${item.doc.name}_${Math.round(stats.maxC)}${unit}`,
+      '.png',
+      usedNames
+    );
+    zip.file(filename, pngBlob);
   }
   const archive = await zip.generateAsync({ type: 'blob' });
   triggerDownload(archive, `fluke_batch_png_${new Date().toISOString().slice(0, 10)}.zip`);

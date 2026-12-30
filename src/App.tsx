@@ -1,15 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlarmConfig,
   AnalysisTab,
   BoxROI,
   BrushConfig,
-  FusionMode,
   LineProfile,
   PaletteId,
   RadiometricParams,
   SpotMarker,
-  ThermalDocument,
   ThermalUnit,
   ToolMode,
   WorkspaceItem,
@@ -18,33 +15,18 @@ import {
   applyThermalBrush,
   computeCalibratedMatrix,
   computeFrameStats,
-  createCenterBoxROI,
   createDefaultBoxROI,
-  DEFAULT_RADIOMETRIC_PARAMS,
   estimateTransmission,
-  flipMatrix,
-  rotateMatrix90,
-  sharpenMatrix,
-  smoothMatrix,
 } from './utils/radiometry';
-import {
-  DEFAULT_DIGITAL_ENHANCE,
-  getEnhancedDigitalRgba,
-} from './utils/digitalEnhance';
-import { createSampleById, SAMPLE_GENERATORS, SamplePreset } from './utils/samples';
-import {
-  exportCompositePng,
-  exportThermalMatrixCsv,
-  loadCsvAsThermalDocument,
-  loadImageAsThermalDocument,
-} from './utils/io';
+import { getEnhancedDigitalRgba } from './utils/digitalEnhance';
+import { createSampleById, SAMPLE_GENERATORS } from './utils/samples';
+import { sanitizeFileStem } from './utils/download';
+import { exportCompositePng, exportThermalMatrixCsv } from './utils/io';
 import {
   buildIs2Blob,
   exportBatchIs2Zip,
   exportBatchPngZip,
   exportBatchSummaryCsv,
-  extractThermalFilesFromZip,
-  parseIs2File,
   triggerDownload,
 } from './utils/is2';
 import {
@@ -52,12 +34,22 @@ import {
   exportInspectionDoc,
   ReportTemplate,
 } from './utils/docReport';
+import {
+  applyBatchUpdateToItems,
+  applyTransformToItem,
+  BatchApplyOptions,
+  createWorkspaceItemFromPreset,
+  importThermalFiles,
+  TransformOp,
+} from './utils/workspaceOps';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
 import { ThermalViewport } from './components/ThermalViewport';
 import { BottomAnalysisTray } from './components/BottomAnalysisTray';
 import { ReportModal } from './components/ReportModal';
-import { BatchApplyOptions, BatchEditView } from './components/BatchEditView';
+import { BatchEditView } from './components/BatchEditView';
+import { InstallModal } from './components/InstallModal';
+import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 
 interface HistorySnapshot {
   itemId: string;
@@ -84,41 +76,6 @@ function loadSavedPrefs(): {
   } catch {
     return {};
   }
-}
-
-function createWorkspaceItemFromPreset(
-  preset: SamplePreset,
-  paletteId: PaletteId
-): WorkspaceItem {
-  return {
-    id: preset.doc.id,
-    fileName: `${preset.doc.id.replace('sample-', '')}.is2`,
-    sourceFormat: 'is2',
-    doc: preset.doc,
-    params: {
-      ...DEFAULT_RADIOMETRIC_PARAMS,
-      emissivity: preset.doc.referenceEmissivity,
-    },
-    paletteId,
-    autoScale: true,
-    spanMinC: 20,
-    spanMaxC: 90,
-    fusionMode: 'thermal',
-    fusionAlpha: 0.78,
-    digitalEnhance: { ...DEFAULT_DIGITAL_ENHANCE },
-    alarms: {
-      highEnabled: false,
-      highThresholdC: 70,
-      lowEnabled: false,
-      lowThresholdC: 15,
-      isothermEnabled: false,
-      isothermCenterC: 55,
-      isothermBandwidthC: 6,
-    },
-    spots: preset.spots,
-    boxes: preset.boxes,
-    lines: preset.lines,
-  };
 }
 
 export default function App() {
@@ -157,7 +114,10 @@ export default function App() {
     fileName: string;
   } | null>(null);
   const [reportTemplate, setReportTemplate] = useState<ReportTemplate | null>(null);
+  const [isInstallOpen, setIsInstallOpen] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const isOnline = useOnlineStatus();
 
   const activeItem = useMemo(
     () => queueItems.find((i) => i.id === activeItemId) || queueItems[0],
@@ -393,156 +353,34 @@ export default function App() {
     fileList: FileList | File[],
     options?: { replaceExisting?: boolean }
   ) => {
-    const rawFiles = Array.from(fileList);
-    if (rawFiles.length === 0) return;
-
-    const expandedFiles: File[] = [];
-    const errors: string[] = [];
-
-    for (const file of rawFiles) {
-      if (file.name.toLowerCase().endsWith('.zip')) {
-        try {
-          const inner = await extractThermalFilesFromZip(file);
-          if (inner.length === 0) {
-            errors.push(`No .is2, image, or CSV files found inside ${file.name}`);
-          } else {
-            expandedFiles.push(...inner);
-          }
-        } catch (err) {
-          errors.push(
-            err instanceof Error ? err.message : `Failed to unpack ${file.name}`
-          );
-        }
-      } else if (
-        /\.(is2|csv|png|jpe?g|webp)$/i.test(file.name)
-      ) {
-        expandedFiles.push(file);
-      }
-    }
-
-    if (expandedFiles.length === 0) {
-      if (errors.length > 0) showToast(errors[0]);
-      else showToast('No supported .is2, .zip, CSV, or image files selected');
-      return;
-    }
-
-    const imported: WorkspaceItem[] = [];
-
     try {
-      for (let idx = 0; idx < expandedFiles.length; idx++) {
-        const file = expandedFiles[idx];
-        const lower = file.name.toLowerCase();
-        setImportProgress({
-          current: idx + 1,
-          total: expandedFiles.length,
-          fileName: file.name,
-        });
+      const { imported, errors } = await importThermalFiles(
+        fileList,
+        { paletteId, alarms },
+        setImportProgress
+      );
 
-        try {
-          if (lower.endsWith('.is2')) {
-            const parsed = await parseIs2File(file);
-            const itemId = `is2-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
-            imported.push({
-              id: itemId,
-              fileName: file.name,
-              sourceFormat: 'is2',
-              doc: parsed.doc,
-              params: parsed.params,
-              paletteId: parsed.paletteId ?? paletteId,
-              autoScale: parsed.autoScale ?? true,
-              spanMinC: parsed.spanMinC ?? 20,
-              spanMaxC: parsed.spanMaxC ?? 90,
-              fusionMode: parsed.fusionMode ?? 'thermal',
-              fusionAlpha: parsed.fusionAlpha ?? 0.78,
-              digitalEnhance: parsed.digitalEnhance
-                ? { ...parsed.digitalEnhance }
-                : { ...DEFAULT_DIGITAL_ENHANCE },
-              alarms: parsed.alarms ?? {
-                highEnabled: false,
-                highThresholdC: 70,
-                lowEnabled: false,
-                lowThresholdC: 15,
-                isothermEnabled: false,
-                isothermCenterC: 55,
-                isothermBandwidthC: 6,
-              },
-              spots: parsed.spots ?? [],
-              boxes:
-                parsed.boxes && parsed.boxes.length > 0
-                  ? parsed.boxes
-                  : [createDefaultBoxROI(parsed.doc.width, parsed.doc.height)],
-              lines: parsed.lines ?? [],
-            });
-          } else if (lower.endsWith('.csv')) {
-            const loadedDoc = await loadCsvAsThermalDocument(file);
-            imported.push({
-              id: `${loadedDoc.id}-${idx}`,
-              fileName: file.name,
-              sourceFormat: 'csv',
-              doc: loadedDoc,
-              params: { ...DEFAULT_RADIOMETRIC_PARAMS, emissivity: loadedDoc.referenceEmissivity },
-              paletteId,
-              autoScale: true,
-              spanMinC: 20,
-              spanMaxC: 90,
-              fusionMode: 'thermal',
-              fusionAlpha: 0.78,
-              digitalEnhance: { ...DEFAULT_DIGITAL_ENHANCE },
-              alarms: { ...alarms },
-              spots: [],
-              boxes: [createDefaultBoxROI(loadedDoc.width, loadedDoc.height)],
-              lines: [],
-            });
-          } else {
-            const loadedDoc = await loadImageAsThermalDocument(file, 18, 92);
-            imported.push({
-              id: `${loadedDoc.id}-${idx}`,
-              fileName: file.name,
-              sourceFormat: 'image',
-              doc: loadedDoc,
-              params: { ...DEFAULT_RADIOMETRIC_PARAMS, emissivity: loadedDoc.referenceEmissivity },
-              paletteId,
-              autoScale: true,
-              spanMinC: 18,
-              spanMaxC: 92,
-              fusionMode: 'thermal',
-              fusionAlpha: 0.78,
-              digitalEnhance: { ...DEFAULT_DIGITAL_ENHANCE },
-              alarms: { ...alarms },
-              spots: [],
-              boxes: [createDefaultBoxROI(loadedDoc.width, loadedDoc.height)],
-              lines: [],
-            });
-          }
-        } catch (err) {
-          errors.push(
-            err instanceof Error ? err.message : `Failed to load ${file.name}`
-          );
+      if (imported.length > 0) {
+        setQueueItems((prev) => {
+          if (options?.replaceExisting) return imported;
+          const isOnlyDefaultSample =
+            prev.length === 1 && prev[0].doc.id === 'sample-switchgear';
+          return isOnlyDefaultSample ? imported : [...prev, ...imported];
+        });
+        setActiveItemId(imported[0].id);
+        setSelectedMarkerId(null);
+        if (imported.length > 1) {
+          setIsBatchOpen(true);
+          showToast(`Batch imported ${imported.length} thermal file(s)`);
+        } else {
+          showToast(`Imported ${imported[0].fileName}`);
         }
+      }
+      if (errors.length > 0) {
+        showToast(errors[0]);
       }
     } finally {
       setImportProgress(null);
-    }
-
-    if (imported.length > 0) {
-      setQueueItems((prev) => {
-        if (options?.replaceExisting) return imported;
-        // Replace initial single sample placeholder if user uploads fresh batch
-        const isOnlyDefaultSample =
-          prev.length === 1 && prev[0].doc.id === 'sample-switchgear';
-        return isOnlyDefaultSample ? imported : [...prev, ...imported];
-      });
-      setActiveItemId(imported[0].id);
-      setSelectedMarkerId(null);
-      if (imported.length > 1) {
-        setIsBatchOpen(true);
-        showToast(`Batch imported ${imported.length} thermal file(s)`);
-      } else {
-        showToast(`Imported ${imported[0].fileName}`);
-      }
-    }
-    if (errors.length > 0) {
-      showToast(errors[0]);
     }
   };
 
@@ -581,21 +419,25 @@ export default function App() {
     setSelectedMarkerId(id);
   };
 
-  const handleMoveBox = (id: string, dx: number, dy: number) => {
+  const handleMoveBox = (
+    id: string,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number
+  ) => {
     updateActiveItem((item) => ({
       ...item,
       boxes: item.boxes.map((b) => {
         if (b.id !== id) return b;
-        const w = b.x2 - b.x1;
-        const h = b.y2 - b.y1;
-        const nx1 = Math.max(0, Math.min(item.doc.width - w - 1, b.x1 + dx));
-        const ny1 = Math.max(0, Math.min(item.doc.height - h - 1, b.y1 + dy));
+        const maxX = Math.max(0, item.doc.width - 1);
+        const maxY = Math.max(0, item.doc.height - 1);
         return {
           ...b,
-          x1: Math.round(nx1),
-          y1: Math.round(ny1),
-          x2: Math.round(nx1 + w),
-          y2: Math.round(ny1 + h),
+          x1: Math.max(0, Math.min(maxX, Math.round(Math.min(x1, x2)))),
+          y1: Math.max(0, Math.min(maxY, Math.round(Math.min(y1, y2)))),
+          x2: Math.max(0, Math.min(maxX, Math.round(Math.max(x1, x2)))),
+          y2: Math.max(0, Math.min(maxY, Math.round(Math.max(y1, y2)))),
         };
       }),
     }));
@@ -629,106 +471,10 @@ export default function App() {
     });
   };
 
-  const applyTransformToItem = (
-    item: WorkspaceItem,
-    op: 'rot_cw' | 'rot_ccw' | 'flip_h' | 'flip_v' | 'smooth' | 'sharpen'
-  ): WorkspaceItem => {
-    const d = item.doc;
-    if (op === 'rot_cw' || op === 'rot_ccw') {
-      const cw = op === 'rot_cw';
-      const res = rotateMatrix90(d.baseTempsC, d.visibleRgba, d.width, d.height, cw);
-      const oldW = d.width;
-      const oldH = d.height;
-      const rotPt = (px: number, py: number) =>
-        cw ? { x: oldH - 1 - py, y: px } : { x: py, y: oldW - 1 - px };
-      return {
-        ...item,
-        doc: {
-          ...d,
-          width: res.width,
-          height: res.height,
-          baseTempsC: res.baseTempsC,
-          visibleRgba: res.visibleRgba,
-        },
-        spots: item.spots.map((s) => ({ ...s, ...rotPt(s.x, s.y) })),
-        boxes: item.boxes.map((b) => {
-          const p1 = rotPt(b.x1, b.y1);
-          const p2 = rotPt(b.x2, b.y2);
-          return {
-            ...b,
-            x1: Math.min(p1.x, p2.x),
-            y1: Math.min(p1.y, p2.y),
-            x2: Math.max(p1.x, p2.x),
-            y2: Math.max(p1.y, p2.y),
-          };
-        }),
-        lines: item.lines.map((l) => {
-          const p1 = rotPt(l.x1, l.y1);
-          const p2 = rotPt(l.x2, l.y2);
-          return { ...l, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
-        }),
-      };
-    }
-
-    if (op === 'flip_h' || op === 'flip_v') {
-      const axis = op === 'flip_h' ? 'horizontal' : 'vertical';
-      const res = flipMatrix(d.baseTempsC, d.visibleRgba, d.width, d.height, axis);
-      const flipPt = (px: number, py: number) =>
-        axis === 'horizontal'
-          ? { x: d.width - 1 - px, y: py }
-          : { x: px, y: d.height - 1 - py };
-      return {
-        ...item,
-        doc: {
-          ...d,
-          baseTempsC: res.baseTempsC,
-          visibleRgba: res.visibleRgba,
-        },
-        spots: item.spots.map((s) => ({ ...s, ...flipPt(s.x, s.y) })),
-        boxes: item.boxes.map((b) => {
-          const p1 = flipPt(b.x1, b.y1);
-          const p2 = flipPt(b.x2, b.y2);
-          return {
-            ...b,
-            x1: Math.min(p1.x, p2.x),
-            y1: Math.min(p1.y, p2.y),
-            x2: Math.max(p1.x, p2.x),
-            y2: Math.max(p1.y, p2.y),
-          };
-        }),
-        lines: item.lines.map((l) => {
-          const p1 = flipPt(l.x1, l.y1);
-          const p2 = flipPt(l.x2, l.y2);
-          return { ...l, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
-        }),
-      };
-    }
-
-    if (op === 'smooth') {
-      return {
-        ...item,
-        doc: {
-          ...d,
-          baseTempsC: smoothMatrix(d.baseTempsC, d.width, d.height),
-        },
-      };
-    }
-
-    return {
-      ...item,
-      doc: {
-        ...d,
-        baseTempsC: sharpenMatrix(d.baseTempsC, d.width, d.height),
-      },
-    };
-  };
-
-  const handleTransform = (
-    op: 'rot_cw' | 'rot_ccw' | 'flip_h' | 'flip_v' | 'smooth' | 'sharpen'
-  ) => {
+  const handleTransform = (op: TransformOp) => {
     pushSnapshot();
     updateActiveItem((item) => applyTransformToItem(item, op));
-    const labels: Record<typeof op, string> = {
+    const labels: Record<TransformOp, string> = {
       rot_cw: 'Rotated 90° clockwise',
       rot_ccw: 'Rotated 90° counter-clockwise',
       flip_h: 'Flipped horizontally',
@@ -740,111 +486,9 @@ export default function App() {
   };
 
   const handleApplyBatch = (opts: BatchApplyOptions) => {
-    const targetSet = new Set(opts.targetIds);
-
-    // Precompute global min/max if unifying scale across selected files
-    let globalMinC = Infinity;
-    let globalMaxC = -Infinity;
-    if (opts.spanMode === 'global') {
-      for (const item of queueItems) {
-        if (!targetSet.has(item.id)) continue;
-        const cal = computeCalibratedMatrix(
-          item.doc.baseTempsC,
-          item.doc.referenceEmissivity,
-          item.params
-        );
-        const st = computeFrameStats(cal, item.doc.width, item.doc.height);
-        if (st.minC < globalMinC) globalMinC = st.minC;
-        if (st.maxC > globalMaxC) globalMaxC = st.maxC;
-      }
-      if (!Number.isFinite(globalMinC)) {
-        globalMinC = spanMinC;
-        globalMaxC = spanMaxC;
-      }
-    }
-
     setQueueItems((prev) =>
-      prev.map((item) => {
-        if (!targetSet.has(item.id)) return item;
-        let next = { ...item };
-
-        if (opts.emissivity !== undefined || opts.reflectedTempC !== undefined) {
-          next.params = {
-            ...next.params,
-            ...(opts.emissivity !== undefined ? { emissivity: opts.emissivity } : {}),
-            ...(opts.reflectedTempC !== undefined ? { reflectedTempC: opts.reflectedTempC } : {}),
-          };
-        }
-
-        if (opts.paletteId) {
-          next.paletteId = opts.paletteId;
-        }
-
-        if (opts.spanMode === 'global') {
-          next.autoScale = false;
-          next.spanMinC = Number(globalMinC.toFixed(1));
-          next.spanMaxC = Number(globalMaxC.toFixed(1));
-        } else if (opts.spanMode === 'current') {
-          next.autoScale = false;
-          next.spanMinC = Number(spanMinC.toFixed(1));
-          next.spanMaxC = Number(spanMaxC.toFixed(1));
-        } else if (opts.spanMode === 'auto') {
-          next.autoScale = true;
-        }
-
-        if (opts.fusionMode) {
-          next.fusionMode = opts.fusionMode;
-        }
-        if (opts.fusionAlpha !== undefined) {
-          next.fusionAlpha = opts.fusionAlpha;
-        }
-        if (opts.digitalEnhance) {
-          next.digitalEnhance = { ...opts.digitalEnhance };
-        }
-        if (opts.alarms) {
-          next.alarms = { ...opts.alarms };
-        }
-        if (opts.cloneMarkers && item.id !== activeItem.id) {
-          const sx = item.doc.width / doc.width;
-          const sy = item.doc.height / doc.height;
-          next.spots = spots.map((s) => ({
-            ...s,
-            id: `${s.id}-${item.id}`,
-            x: Math.round(s.x * sx),
-            y: Math.round(s.y * sy),
-          }));
-          next.boxes = boxes.map((b) => ({
-            ...b,
-            id: `${b.id}-${item.id}`,
-            x1: Math.round(b.x1 * sx),
-            y1: Math.round(b.y1 * sy),
-            x2: Math.round(b.x2 * sx),
-            y2: Math.round(b.y2 * sy),
-          }));
-          next.lines = lines.map((l) => ({
-            ...l,
-            id: `${l.id}-${item.id}`,
-            x1: Math.round(l.x1 * sx),
-            y1: Math.round(l.y1 * sy),
-            x2: Math.round(l.x2 * sx),
-            y2: Math.round(l.y2 * sy),
-          }));
-        }
-        if (opts.centerBoxRatio !== undefined) {
-          next.boxes = [
-            createCenterBoxROI(next.doc.width, next.doc.height, opts.centerBoxRatio),
-          ];
-        }
-        if (opts.defaultBoxAll) {
-          next.boxes = [createDefaultBoxROI(next.doc.width, next.doc.height)];
-        }
-        if (opts.transformOp) {
-          next = applyTransformToItem(next, opts.transformOp);
-        }
-        return next;
-      })
+      applyBatchUpdateToItems(prev, activeItemRef.current, spanMinC, spanMaxC, opts)
     );
-
     showToast(`Applied batch update to ${opts.targetIds.length} thermal file(s)`);
   };
 
@@ -861,25 +505,29 @@ export default function App() {
     }));
   };
 
-  const handleExportPng = () => {
-    exportCompositePng({
-      doc,
-      tempsC: calibratedTempsC,
-      paletteId,
-      spanMinC,
-      spanMaxC,
-      unit,
-      params,
-      alarms,
-      fusionAlpha:
-        fusionMode === 'thermal' ? 1 : fusionMode === 'visible' ? 0 : fusionAlpha,
-      visibleRgbaOverride: enhancedDigitalInfo.rgba,
-      spots,
-      boxes,
-      lines,
-      stats,
-    });
-    showToast('Exported annotated thermal PNG');
+  const handleExportPng = async () => {
+    try {
+      await exportCompositePng({
+        doc,
+        tempsC: calibratedTempsC,
+        paletteId,
+        spanMinC,
+        spanMaxC,
+        unit,
+        params,
+        alarms,
+        fusionAlpha:
+          fusionMode === 'thermal' ? 1 : fusionMode === 'visible' ? 0 : fusionAlpha,
+        visibleRgbaOverride: enhancedDigitalInfo.rgba,
+        spots,
+        boxes,
+        lines,
+        stats,
+      });
+      showToast('Exported annotated thermal PNG');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to export thermal PNG');
+    }
   };
 
   const handleExportCsv = () => {
@@ -888,10 +536,14 @@ export default function App() {
   };
 
   const handleExportIs2 = async () => {
-    const blob = await buildIs2Blob(activeItem);
-    const clean = doc.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
-    triggerDownload(blob, `${clean}.is2`);
-    showToast(`Saved ${clean}.is2`);
+    try {
+      const blob = await buildIs2Blob(activeItem);
+      const clean = sanitizeFileStem(doc.name);
+      triggerDownload(blob, `${clean}.is2`);
+      showToast(`Saved ${clean}.is2`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save .is2');
+    }
   };
 
   const handleUploadTemplate = async (file: File) => {
@@ -912,33 +564,49 @@ export default function App() {
   const handleExportBatchDoc = async (ids: string[]) => {
     const targets = queueItems.filter((i) => ids.includes(i.id));
     if (targets.length === 0) return;
-    await exportInspectionDoc(targets, unit, 'fluke_batch_report', reportTemplate);
-    showToast(
-      reportTemplate
-        ? `Exported templated Word report (.doc) for ${targets.length} file(s)`
-        : `Exported pictures-only Word report (.doc) for ${targets.length} file(s)`
-    );
+    try {
+      await exportInspectionDoc(targets, unit, 'fluke_batch_report', reportTemplate);
+      showToast(
+        reportTemplate
+          ? `Exported templated Word report (.doc) for ${targets.length} file(s)`
+          : `Exported pictures-only Word report (.doc) for ${targets.length} file(s)`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to export Word report');
+    }
   };
 
   const handleExportBatchBundle = async (ids: string[]) => {
     const targets = queueItems.filter((i) => ids.includes(i.id));
     if (targets.length === 0) return;
-    await exportFullBatchBundleZip(targets, unit, reportTemplate);
-    showToast(`Exported complete batch bundle (.zip with .doc + .is2 + IR/Digital PNGs)`);
+    try {
+      await exportFullBatchBundleZip(targets, unit, reportTemplate);
+      showToast('Exported complete batch bundle (.zip with .doc + .is2 + IR/Digital PNGs)');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to export batch bundle');
+    }
   };
 
   const handleExportBatchIs2 = async (ids: string[]) => {
     const targets = queueItems.filter((i) => ids.includes(i.id));
     if (targets.length === 0) return;
-    await exportBatchIs2Zip(targets);
-    showToast(`Exported ${targets.length} .is2 files as .zip archive`);
+    try {
+      await exportBatchIs2Zip(targets);
+      showToast(`Exported ${targets.length} .is2 files as .zip archive`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to export .is2 archive');
+    }
   };
 
   const handleExportBatchPng = async (ids: string[]) => {
     const targets = queueItems.filter((i) => ids.includes(i.id));
     if (targets.length === 0) return;
-    await exportBatchPngZip(targets, unit);
-    showToast(`Exported ${targets.length} thermal PNGs as .zip archive`);
+    try {
+      await exportBatchPngZip(targets, unit);
+      showToast(`Exported ${targets.length} thermal PNGs as .zip archive`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to export PNG archive');
+    }
   };
 
   const handleExportBatchCsv = (ids: string[]) => {
@@ -958,6 +626,8 @@ export default function App() {
         isBatchOpen={isBatchOpen}
         batchCount={queueItems.length}
         isReportOpen={isReportOpen}
+        isOnline={isOnline}
+        isInstallable={isInstallable}
         onSelectTab={(tab) => {
           setIsReportOpen(false);
           setIsBatchOpen(false);
@@ -968,6 +638,7 @@ export default function App() {
           setIsBatchOpen(true);
         }}
         onOpenReport={() => setIsReportOpen(true)}
+        onOpenInstall={() => setIsInstallOpen(true)}
         onExportPng={handleExportPng}
       />
 
@@ -1179,6 +850,7 @@ export default function App() {
         spanMaxC={spanMaxC}
         unit={unit}
         digitalEnhance={digitalEnhance}
+        alarms={alarms}
         params={params}
         spots={spots}
         boxes={boxes}
@@ -1193,14 +865,28 @@ export default function App() {
         onUploadTemplate={handleUploadTemplate}
         onClearTemplate={handleClearTemplate}
         onDownloadDoc={async () => {
-          const clean = doc.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
-          await exportInspectionDoc([activeItem], unit, `${clean}_report`, reportTemplate);
-          showToast(
-            reportTemplate
-              ? `Exported ${clean}_report.doc with template`
-              : `Exported ${clean}_report.doc (pictures only)`
-          );
+          try {
+            const clean = sanitizeFileStem(doc.name);
+            await exportInspectionDoc([activeItem], unit, `${clean}_report`, reportTemplate);
+            showToast(
+              reportTemplate
+                ? `Exported ${clean}_report.doc with template`
+                : `Exported ${clean}_report.doc (pictures only)`
+            );
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Failed to export Word report');
+          }
         }}
+      />
+
+      <InstallModal
+        isOpen={isInstallOpen}
+        onClose={() => setIsInstallOpen(false)}
+        isInstallable={isInstallable}
+        isInstalled={isInstalled}
+        isIOS={isIOS}
+        onInstallPwa={install}
+        onToast={showToast}
       />
 
       {importProgress && !isBatchOpen && (

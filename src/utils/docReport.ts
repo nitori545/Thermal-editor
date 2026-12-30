@@ -1,6 +1,13 @@
 import JSZip from 'jszip';
 import { ThermalUnit, WorkspaceItem } from '../types/thermal';
-import { PALETTES } from './palettes';
+import { getEnhancedDigitalRgba } from './digitalEnhance';
+import {
+  canvasToPngBlob,
+  createImageDataFromRgba,
+  createUniqueFilename,
+  triggerDownload,
+} from './download';
+import { buildIs2Blob } from './is2';
 import {
   computeBoxStats,
   computeCalibratedMatrix,
@@ -8,8 +15,12 @@ import {
   formatTemp,
   samplePixelTemp,
 } from './radiometry';
-import { buildIs2Blob, renderThermalRgba, triggerDownload } from './is2';
-import { getEnhancedDigitalRgba } from './digitalEnhance';
+import {
+  drawColorbar,
+  drawDigitalOrPlaceholder,
+  drawThermalAnnotations,
+  renderThermalRgba,
+} from './thermalRender';
 
 function escapeHtml(str: string): string {
   return String(str ?? '')
@@ -17,12 +28,6 @@ function escapeHtml(str: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-}
-
-function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
-  return new Promise((resolve) => {
-    canvas.toBlob((blob) => resolve(blob || new Blob()), 'image/png');
-  });
 }
 
 export function renderAnnotatedThermalCanvas(
@@ -72,78 +77,17 @@ export function renderAnnotatedThermalCanvas(
     'thermal',
     1
   );
-  tCtx.putImageData(new ImageData(new Uint8ClampedArray(rgba), doc.width, doc.height), 0, 0);
+  tCtx.putImageData(createImageDataFromRgba(rgba, doc.width, doc.height), 0, 0);
   ctx.drawImage(tempCanvas, 0, 0, imgW, imgH);
 
-  // Draw Boxes
-  for (const box of boxes) {
-    const bx = Math.min(box.x1, box.x2) * scale;
-    const by = Math.min(box.y1, box.y2) * scale;
-    const bw = Math.abs(box.x2 - box.x1) * scale;
-    const bh = Math.abs(box.y2 - box.y1) * scale;
-    ctx.strokeStyle = '#F59E0B';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(bx, by, bw, bh);
-    const bStats = computeBoxStats(calibrated, doc.width, doc.height, box);
-    ctx.fillStyle = 'rgba(11, 14, 23, 0.85)';
-    ctx.fillRect(bx, Math.max(0, by - 18), 165, 17);
-    ctx.fillStyle = '#FCD34D';
-    ctx.font = '600 11px "IBM Plex Mono", monospace';
-    ctx.fillText(
-      `${box.label} Max ${formatTemp(bStats.maxC, unit)}`,
-      bx + 4,
-      Math.max(12, by - 5)
-    );
-  }
+  drawThermalAnnotations(ctx, calibrated, doc.width, doc.height, unit, {
+    scale,
+    boxes,
+    lines,
+    spots,
+  });
 
-  // Draw Lines
-  for (const line of lines) {
-    ctx.strokeStyle = '#38BDF8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(line.x1 * scale, line.y1 * scale);
-    ctx.lineTo(line.x2 * scale, line.y2 * scale);
-    ctx.stroke();
-  }
-
-  // Draw Spots
-  for (const spot of spots) {
-    const sx = spot.x * scale;
-    const sy = spot.y * scale;
-    const temp = samplePixelTemp(calibrated, doc.width, doc.height, spot.x, spot.y);
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(sx, sy, 5, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(11, 14, 23, 0.85)';
-    ctx.fillRect(sx + 8, sy - 9, 86, 17);
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = '600 10.5px "IBM Plex Mono", monospace';
-    ctx.fillText(`${spot.label} ${formatTemp(temp, unit)}`, sx + 11, sy + 3);
-  }
-
-  // Colorbar
-  const barX = imgW + 10;
-  const barY = 20;
-  const barH = Math.max(40, imgH - 40);
-  const grad = ctx.createLinearGradient(0, barY + barH, 0, barY);
-  const lut = PALETTES[paletteId].lut;
-  for (let s = 0; s <= 10; s++) {
-    const stop = s / 10;
-    const idx = Math.round(stop * 255) * 3;
-    grad.addColorStop(stop, `rgb(${lut[idx]}, ${lut[idx + 1]}, ${lut[idx + 2]})`);
-  }
-  ctx.fillStyle = grad;
-  ctx.fillRect(barX, barY, 18, barH);
-  ctx.strokeStyle = '#475569';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(barX, barY, 18, barH);
-
-  ctx.fillStyle = '#F8FAFC';
-  ctx.font = '600 11px "IBM Plex Mono", monospace';
-  ctx.fillText(formatTemp(effMax, unit), barX, 14);
-  ctx.fillText(formatTemp(effMin, unit), barX, imgH - 6);
+  drawColorbar(ctx, paletteId, imgW + 10, 0, 18, imgH, effMin, effMax, unit);
 
   return canvas;
 }
@@ -166,29 +110,18 @@ export function renderDigitalCanvas(item: WorkspaceItem): HTMLCanvasElement {
   if (!ctx) return canvas;
 
   const enhanced = getEnhancedDigitalRgba(doc.visibleRgba, item.digitalEnhance);
-  const visRgba = enhanced.rgba;
-
-  if (visRgba) {
+  if (enhanced.rgba) {
     const tmp = document.createElement('canvas');
-    tmp.width = doc.width;
-    tmp.height = doc.height;
-    const tCtx = tmp.getContext('2d');
-    if (tCtx) {
-      tCtx.putImageData(
-        new ImageData(new Uint8ClampedArray(visRgba), doc.width, doc.height),
-        0,
-        0
-      );
-      ctx.drawImage(tmp, 0, 0, imgW, imgH);
-    }
+    drawDigitalOrPlaceholder(tmp, enhanced.rgba, doc.width, doc.height);
+    ctx.drawImage(tmp, 0, 0, imgW, imgH);
   } else {
-    ctx.fillStyle = '#1E293B';
-    ctx.fillRect(0, 0, imgW, imgH);
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '500 14px "IBM Plex Sans", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('No digital visible-light image embedded', imgW / 2, imgH / 2);
-    ctx.textAlign = 'left';
+    drawDigitalOrPlaceholder(
+      canvas,
+      null,
+      imgW,
+      imgH,
+      'No digital visible-light image embedded'
+    );
   }
 
   return canvas;
@@ -222,7 +155,6 @@ export function renderComparisonCanvas(
   ctx.fillStyle = '#0B0E17';
   ctx.fillRect(0, 0, out.width, out.height);
 
-  // Title
   ctx.fillStyle = '#F8FAFC';
   ctx.font = '600 16px "IBM Plex Sans", sans-serif';
   ctx.fillText(item.doc.name, pad, 24);
@@ -234,7 +166,6 @@ export function renderComparisonCanvas(
     42
   );
 
-  // Sub-labels
   ctx.fillStyle = '#F59E0B';
   ctx.font = '600 12px "IBM Plex Sans", sans-serif';
   ctx.fillText('THERMAL (IR)', pad, headerH + 16);
@@ -249,7 +180,6 @@ export function renderComparisonCanvas(
   ctx.drawImage(irCanvas, pad, headerH + labelH);
   ctx.drawImage(visCanvas, pad + irCanvas.width + gap, headerH + labelH);
 
-  // Footer
   ctx.fillStyle = '#CBD5E1';
   ctx.font = '500 12px "IBM Plex Mono", monospace';
   ctx.fillText(
@@ -332,14 +262,12 @@ function replaceTokens(tpl: string, tokens: Record<string, string>): string {
 /**
  * Generates a Word-compatible .doc report.
  * By default (no template provided), outputs ONLY the Thermal IR and Digital Visible pictures.
- * When a user template is provided, populates its placeholders or embeds the picture blocks into it.
  */
 export async function buildInspectionDocBlob(
   items: WorkspaceItem[],
   unit: ThermalUnit,
   template?: ReportTemplate | null
 ): Promise<Blob> {
-  // Default pictures-only blocks
   const pictureBlocks = items.map((item, idx) => {
     const irUrl = renderAnnotatedThermalCanvas(item, unit).toDataURL('image/png');
     const visUrl = item.doc.visibleRgba
@@ -373,8 +301,8 @@ export async function buildInspectionDocBlob(
     let html = template.content;
     const dateStr = escapeHtml(new Date().toLocaleString());
     html = html
-      .replace(/\{\{DATE\}\}/g, dateStr)
-      .replace(/\{\{COUNT\}\}/g, String(items.length));
+      .replace(/\{\{DATE\}\}/g, () => dateStr)
+      .replace(/\{\{COUNT\}\}/g, () => String(items.length));
 
     const loopMatch = html.match(/\{\{#ITEMS\}\}([\s\S]*?)\{\{\/ITEMS\}\}/);
     if (loopMatch) {
@@ -382,15 +310,15 @@ export async function buildInspectionDocBlob(
       const renderedItems = items
         .map((item, idx) => replaceTokens(innerTpl, buildItemTokenMap(item, idx, unit)))
         .join('\n');
-      html = html.replace(loopMatch[0], renderedItems);
+      html = html.replace(loopMatch[0], () => renderedItems);
     } else if (/\{\{ITEMS\}\}/.test(html)) {
-      html = html.replace(/\{\{ITEMS\}\}/g, pictureBlocks.join('\n'));
+      const joinedBlocks = pictureBlocks.join('\n');
+      html = html.replace(/\{\{ITEMS\}\}/g, () => joinedBlocks);
     } else if (
       /\{\{(THERMAL_IMG|THERMAL_URL|DIGITAL_IMG|DIGITAL_URL|COMPARISON_IMG|COMPARISON_URL|NAME)\}\}/.test(
         html
       )
     ) {
-      // Single-item placeholder template: duplicate body or whole template per item
       const bodyMatch = html.match(/<body([^>]*)>([\s\S]*?)<\/body>/i);
       if (bodyMatch) {
         const bodyInner = bodyMatch[2];
@@ -400,7 +328,7 @@ export async function buildInspectionDocBlob(
             return prefix + replaceTokens(bodyInner, buildItemTokenMap(item, idx, unit));
           })
           .join('\n');
-        html = html.replace(bodyMatch[0], `<body${bodyMatch[1]}>${expanded}</body>`);
+        html = html.replace(bodyMatch[0], () => `<body${bodyMatch[1]}>${expanded}</body>`);
       } else {
         html = items
           .map((item, idx) => {
@@ -410,8 +338,8 @@ export async function buildInspectionDocBlob(
           .join('\n');
       }
     } else if (/<\/body>/i.test(html)) {
-      // Generic HTML/.doc template without placeholders: inject pictures before </body>
-      html = html.replace(/<\/body>/i, `${pictureBlocks.join('\n')}\n</body>`);
+      const joinedBlocks = pictureBlocks.join('\n');
+      html = html.replace(/<\/body>/i, () => `${joinedBlocks}\n</body>`);
     } else {
       html = `${html}\n${pictureBlocks.join('\n')}`;
     }
@@ -421,7 +349,6 @@ export async function buildInspectionDocBlob(
     });
   }
 
-  // Default: Pictures-only Word document
   const docHtml = `<html xmlns:o="urn:schemas-microsoft-com:office:office"
       xmlns:w="urn:schemas-microsoft-com:office:word"
       xmlns="http://www.w3.org/TR/REC-html40">
@@ -454,13 +381,8 @@ export async function exportInspectionDoc(
 }
 
 /**
- * Packages a complete batch bundle .zip containing:
- * - Inspection_Report.doc (Pictures-only by default, or rendered from custom template)
- * - batch_summary.csv
- * - is2/*.is2 (updated radiometric files)
- * - thermal_png/*.png
- * - digital_png/*.png
- * - comparison_png/*.png (side-by-side Thermal vs Digital comparison images)
+ * Packages a complete batch bundle .zip containing Inspection_Report.doc,
+ * batch_summary.csv, is2/, thermal_png/, digital_png/, and comparison_png/.
  */
 export async function exportFullBatchBundleZip(
   items: WorkspaceItem[],
@@ -469,11 +391,9 @@ export async function exportFullBatchBundleZip(
 ): Promise<void> {
   const zip = new JSZip();
 
-  // 1. Word-compatible .doc report
   const docBlob = await buildInspectionDocBlob(items, unit, template);
   zip.file('Inspection_Report.doc', docBlob);
 
-  // 2. Summary CSV
   const csvHeaders = [
     'File Name',
     'Camera Model',
@@ -494,8 +414,12 @@ export async function exportFullBatchBundleZip(
   const digFolder = zip.folder('digital_png');
   const cmpFolder = zip.folder('comparison_png');
 
+  const usedIs2 = new Set<string>();
+  const usedIr = new Set<string>();
+  const usedDig = new Set<string>();
+  const usedCmp = new Set<string>();
+
   for (const item of items) {
-    const cleanName = item.doc.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
     const calibrated = computeCalibratedMatrix(
       item.doc.baseTempsC,
       item.doc.referenceEmissivity,
@@ -504,16 +428,16 @@ export async function exportFullBatchBundleZip(
     const stats = computeFrameStats(calibrated, item.doc.width, item.doc.height);
 
     const is2Blob = await buildIs2Blob(item);
-    is2Folder?.file(`${cleanName}.is2`, is2Blob);
+    is2Folder?.file(createUniqueFilename(item.doc.name, '.is2', usedIs2), is2Blob);
 
-    const irBlob = await canvasToBlob(renderAnnotatedThermalCanvas(item, unit));
-    irFolder?.file(`${cleanName}_thermal.png`, irBlob);
+    const irBlob = await canvasToPngBlob(renderAnnotatedThermalCanvas(item, unit));
+    irFolder?.file(createUniqueFilename(item.doc.name, '_thermal.png', usedIr), irBlob);
 
-    const digBlob = await canvasToBlob(renderDigitalCanvas(item));
-    digFolder?.file(`${cleanName}_digital.png`, digBlob);
+    const digBlob = await canvasToPngBlob(renderDigitalCanvas(item));
+    digFolder?.file(createUniqueFilename(item.doc.name, '_digital.png', usedDig), digBlob);
 
-    const cmpBlob = await canvasToBlob(renderComparisonCanvas(item, unit));
-    cmpFolder?.file(`${cleanName}_comparison.png`, cmpBlob);
+    const cmpBlob = await canvasToPngBlob(renderComparisonCanvas(item, unit));
+    cmpFolder?.file(createUniqueFilename(item.doc.name, '_comparison.png', usedCmp), cmpBlob);
 
     const boxStr = item.boxes
       .map((b) => {

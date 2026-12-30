@@ -68,8 +68,8 @@ export const BottomAnalysisTray: React.FC<BottomAnalysisTrayProps> = ({
   const [hoverBinIdx, setHoverBinIdx] = useState<number | null>(null);
   const [hoverLineIdx, setHoverLineIdx] = useState<number | null>(null);
   const [activeLineId, setActiveLineId] = useState<string>('');
-  const [deltaA, setDeltaA] = useState<string>('s1');
-  const [deltaB, setDeltaB] = useState<string>('s2');
+  const [deltaA, setDeltaA] = useState<string>('');
+  const [deltaB, setDeltaB] = useState<string>('ambient');
 
   const bins = useMemo(
     () => computeHistogram(tempsC, stats.minC, stats.maxC, 48),

@@ -9,8 +9,18 @@ import {
   ThermalStats,
   ThermalUnit,
 } from '../types/thermal';
-import { PALETTES } from './palettes';
-import { computeBoxStats, formatTemp, samplePixelTemp } from './radiometry';
+import { formatTemp } from './radiometry';
+import {
+  canvasToPngBlob,
+  createImageDataFromRgba,
+  sanitizeFileStem,
+  triggerDownload,
+} from './download';
+import {
+  drawColorbar,
+  drawThermalAnnotations,
+  renderThermalRgba,
+} from './thermalRender';
 
 /**
  * Loads an uploaded standard image (PNG, JPG, WebP) and extracts both a visible-light
@@ -60,7 +70,7 @@ export async function loadImageAsThermalDocument(
     }
 
     return {
-      id: `upload-${Date.now()}`,
+      id: `upload-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: file.name.replace(/\.[^.]+$/, ''),
       cameraModel: 'Imported Thermal Image',
       capturedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
@@ -112,7 +122,7 @@ export async function loadCsvAsThermalDocument(file: File): Promise<ThermalDocum
   }
 
   return {
-    id: `csv-${Date.now()}`,
+    id: `csv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     name: file.name.replace(/\.[^.]+$/, ''),
     cameraModel: 'Radiometric CSV Matrix',
     capturedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
@@ -141,19 +151,14 @@ export function exportThermalMatrixCsv(
     lines.push(rowVals.join(','));
   }
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${filename.replace(/[^a-zA-Z0-9_-]+/g, '_')}_radiometric.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
+  triggerDownload(blob, `${sanitizeFileStem(filename)}_radiometric.csv`);
 }
 
 /**
  * Renders the composite thermal canvas + colorbar + markers + radiometric metadata bar
  * into a downloadable high-resolution PNG report image.
  */
-export function exportCompositePng(options: {
+export async function exportCompositePng(options: {
   doc: ThermalDocument;
   tempsC: Float32Array;
   paletteId: PaletteId;
@@ -168,7 +173,7 @@ export function exportCompositePng(options: {
   boxes: BoxROI[];
   lines: LineProfile[];
   stats: ThermalStats;
-}): void {
+}): Promise<void> {
   const {
     doc,
     tempsC,
@@ -200,7 +205,6 @@ export function exportCompositePng(options: {
   const ctx = outCanvas.getContext('2d');
   if (!ctx) return;
 
-  // Background
   ctx.fillStyle = '#0B0E17';
   ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
 
@@ -216,137 +220,41 @@ export function exportCompositePng(options: {
     44
   );
 
-  // Render thermal pixels at native resolution on temp canvas
+  // Thermal pixels via unified renderer
   const tempCanvas = document.createElement('canvas');
   tempCanvas.width = doc.width;
   tempCanvas.height = doc.height;
   const tCtx = tempCanvas.getContext('2d');
   if (!tCtx) return;
 
-  const imgData = tCtx.createImageData(doc.width, doc.height);
-  const out = imgData.data;
-  const lut = PALETTES[paletteId].lut;
-  const denom = Math.max(0.001, spanMaxC - spanMinC);
-
-  for (let i = 0; i < tempsC.length; i++) {
-    const t = tempsC[i];
-    const norm = Math.max(0, Math.min(1, (t - spanMinC) / denom));
-    const lutIdx = Math.round(norm * 255) * 3;
-    let r = lut[lutIdx];
-    let g = lut[lutIdx + 1];
-    let b = lut[lutIdx + 2];
-
-    if (visRgba && fusionAlpha < 0.999) {
-      const v4 = i * 4;
-      r = Math.round(visRgba[v4] * (1 - fusionAlpha) + r * fusionAlpha);
-      g = Math.round(visRgba[v4 + 1] * (1 - fusionAlpha) + g * fusionAlpha);
-      b = Math.round(visRgba[v4 + 2] * (1 - fusionAlpha) + b * fusionAlpha);
-    }
-
-    if (alarms.highEnabled && t >= alarms.highThresholdC) {
-      r = 239;
-      g = 38;
-      b = 56;
-    } else if (alarms.lowEnabled && t <= alarms.lowThresholdC) {
-      r = 14;
-      g = 185;
-      b = 245;
-    } else if (
-      alarms.isothermEnabled &&
-      Math.abs(t - alarms.isothermCenterC) <= alarms.isothermBandwidthC / 2
-    ) {
-      r = 34;
-      g = 211;
-      b = 110;
-    }
-
-    const p4 = i * 4;
-    out[p4] = r;
-    out[p4 + 1] = g;
-    out[p4 + 2] = b;
-    out[p4 + 3] = 255;
-  }
-  tCtx.putImageData(imgData, 0, 0);
+  const mode = fusionAlpha >= 0.999 ? 'thermal' : fusionAlpha <= 0.001 ? 'visible' : 'fusion';
+  const rgba = renderThermalRgba(
+    tempsC,
+    doc.width,
+    doc.height,
+    paletteId,
+    spanMinC,
+    spanMaxC,
+    alarms,
+    visRgba,
+    mode,
+    fusionAlpha
+  );
+  tCtx.putImageData(createImageDataFromRgba(rgba, doc.width, doc.height), 0, 0);
 
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(tempCanvas, 16, headerH, imgW, imgH);
 
-  // Draw Boxes
-  for (const box of boxes) {
-    const bx = 16 + Math.min(box.x1, box.x2) * scale;
-    const by = headerH + Math.min(box.y1, box.y2) * scale;
-    const bw = Math.abs(box.x2 - box.x1) * scale;
-    const bh = Math.abs(box.y2 - box.y1) * scale;
-    ctx.strokeStyle = '#F59E0B';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(bx, by, bw, bh);
-    const bStats = computeBoxStats(tempsC, doc.width, doc.height, box);
-    ctx.fillStyle = 'rgba(11, 14, 23, 0.82)';
-    ctx.fillRect(bx, Math.max(headerH, by - 20), 188, 18);
-    ctx.fillStyle = '#FCD34D';
-    ctx.font = '600 11px "IBM Plex Mono", monospace';
-    ctx.fillText(
-      `${box.label} Max ${formatTemp(bStats.maxC, unit)}`,
-      bx + 5,
-      Math.max(headerH + 13, by - 7)
-    );
-  }
+  drawThermalAnnotations(ctx, tempsC, doc.width, doc.height, unit, {
+    originX: 16,
+    originY: headerH,
+    scale,
+    boxes,
+    lines,
+    spots,
+  });
 
-  // Draw Lines
-  for (const line of lines) {
-    const x1 = 16 + line.x1 * scale;
-    const y1 = headerH + line.y1 * scale;
-    const x2 = 16 + line.x2 * scale;
-    const y2 = headerH + line.y2 * scale;
-    ctx.strokeStyle = '#38BDF8';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-    ctx.fillStyle = '#38BDF8';
-    ctx.font = '600 11px "IBM Plex Mono", monospace';
-    ctx.fillText(line.label, x1 + 6, y1 - 6);
-  }
-
-  // Draw Spots
-  for (const spot of spots) {
-    const sx = 16 + spot.x * scale;
-    const sy = headerH + spot.y * scale;
-    const temp = samplePixelTemp(tempsC, doc.width, doc.height, spot.x, spot.y);
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(sx, sy, 6, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(11, 14, 23, 0.85)';
-    ctx.fillRect(sx + 9, sy - 10, 96, 20);
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = '600 11px "IBM Plex Mono", monospace';
-    ctx.fillText(`${spot.label}: ${formatTemp(temp, unit)}`, sx + 14, sy + 4);
-  }
-
-  // Colorbar
-  const barX = 16 + imgW + 16;
-  const barY = headerH + 24;
-  const barH = imgH - 48;
-  const grad = ctx.createLinearGradient(0, barY + barH, 0, barY);
-  const lutData = PALETTES[paletteId].lut;
-  for (let s = 0; s <= 10; s++) {
-    const stop = s / 10;
-    const idx = Math.round(stop * 255) * 3;
-    grad.addColorStop(stop, `rgb(${lutData[idx]}, ${lutData[idx + 1]}, ${lutData[idx + 2]})`);
-  }
-  ctx.fillStyle = grad;
-  ctx.fillRect(barX, barY, 22, barH);
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(barX, barY, 22, barH);
-
-  ctx.fillStyle = '#F8FAFC';
-  ctx.font = '600 12px "IBM Plex Mono", monospace';
-  ctx.fillText(formatTemp(spanMaxC, unit), barX, headerH + 14);
-  ctx.fillText(formatTemp(spanMinC, unit), barX, headerH + imgH - 6);
+  drawColorbar(ctx, paletteId, 16 + imgW + 16, headerH, 22, imgH, spanMinC, spanMaxC, unit);
 
   // Footer
   ctx.fillStyle = '#94A3B8';
@@ -357,8 +265,6 @@ export function exportCompositePng(options: {
     headerH + imgH + 26
   );
 
-  const link = document.createElement('a');
-  link.download = `${doc.name.replace(/[^a-zA-Z0-9_-]+/g, '_')}_thermal.png`;
-  link.href = outCanvas.toDataURL('image/png');
-  link.click();
+  const blob = await canvasToPngBlob(outCanvas);
+  triggerDownload(blob, `${sanitizeFileStem(doc.name)}_thermal.png`);
 }

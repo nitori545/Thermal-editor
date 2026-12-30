@@ -31,13 +31,15 @@ import {
   WorkspaceItem,
 } from '../types/thermal';
 import { getEnhancedDigitalRgba } from '../utils/digitalEnhance';
-import { getVerticalCssGradient, PALETTES } from '../utils/palettes';
+import { createImageDataFromRgba } from '../utils/download';
+import { getVerticalCssGradient } from '../utils/palettes';
 import {
   computeBoxStats,
   formatTemp,
   samplePixelTemp,
 } from '../utils/radiometry';
 import { SAMPLE_GENERATORS } from '../utils/samples';
+import { drawDigitalOrPlaceholder, renderThermalRgba } from '../utils/thermalRender';
 
 interface ThermalViewportProps {
   doc: ThermalDocument;
@@ -63,7 +65,7 @@ interface ThermalViewportProps {
   onAddSpot: (x: number, y: number) => void;
   onMoveSpot: (id: string, x: number, y: number) => void;
   onAddBox: (box: Omit<BoxROI, 'id' | 'label'>) => void;
-  onMoveBox: (id: string, dx: number, dy: number) => void;
+  onMoveBox: (id: string, x1: number, y1: number, x2: number, y2: number) => void;
   onAddLine: (line: Omit<LineProfile, 'id' | 'label'>) => void;
   onBeginBrushStroke: () => void;
   onApplyBrushAt: (x: number, y: number) => void;
@@ -90,7 +92,16 @@ type DragState =
   | { kind: 'draw-box'; startX: number; startY: number; curX: number; curY: number }
   | { kind: 'draw-line'; startX: number; startY: number; curX: number; curY: number }
   | { kind: 'move-spot'; id: string }
-  | { kind: 'move-box'; id: string; lastX: number; lastY: number }
+  | {
+      kind: 'move-box';
+      id: string;
+      startX: number;
+      startY: number;
+      origX1: number;
+      origY1: number;
+      origX2: number;
+      origY2: number;
+    }
   | { kind: 'brush' };
 
 export const ThermalViewport: React.FC<ThermalViewportProps> = ({
@@ -140,6 +151,7 @@ export const ThermalViewport: React.FC<ThermalViewportProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const digitalCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [zoom, setZoom] = useState<number>(1);
   const [showHotCold, setShowHotCold] = useState<boolean>(false);
@@ -165,101 +177,20 @@ export const ThermalViewport: React.FC<ThermalViewportProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const imgData = ctx.createImageData(doc.width, doc.height);
-    const out = imgData.data;
-    const lut = PALETTES[paletteId].lut;
-    const denom = Math.max(0.001, spanMaxC - spanMinC);
-    const vis = enhancedDigital.rgba;
-
-    // PiP rectangle bounds (central 66% box)
-    const pipX0 = Math.round(doc.width * 0.17);
-    const pipX1 = Math.round(doc.width * 0.83);
-    const pipY0 = Math.round(doc.height * 0.17);
-    const pipY1 = Math.round(doc.height * 0.83);
-
-    const splitX = Math.round((splitPct / 100) * doc.width);
-
-    for (let y = 0; y < doc.height; y++) {
-      const rowOffset = y * doc.width;
-      for (let x = 0; x < doc.width; x++) {
-        const i = rowOffset + x;
-        const t = tempsC[i];
-        const norm = Math.max(0, Math.min(1, (t - spanMinC) / denom));
-        const lutIdx = Math.round(norm * 255) * 3;
-        let irR = lut[lutIdx];
-        let irG = lut[lutIdx + 1];
-        let irB = lut[lutIdx + 2];
-
-        // Apply thermal alarms & isotherm highlights to IR layer
-        if (alarms.highEnabled && t >= alarms.highThresholdC) {
-          irR = 239;
-          irG = 38;
-          irB = 56;
-        } else if (alarms.lowEnabled && t <= alarms.lowThresholdC) {
-          irR = 14;
-          irG = 185;
-          irB = 245;
-        } else if (
-          alarms.isothermEnabled &&
-          Math.abs(t - alarms.isothermCenterC) <= alarms.isothermBandwidthC / 2
-        ) {
-          irR = 34;
-          irG = 211;
-          irB = 110;
-        }
-
-        let r = irR;
-        let g = irG;
-        let b = irB;
-
-        if (vis && fusionMode !== 'compare') {
-          const v4 = i * 4;
-          const vr = vis[v4];
-          const vg = vis[v4 + 1];
-          const vb = vis[v4 + 2];
-
-          if (fusionMode === 'visible') {
-            r = vr;
-            g = vg;
-            b = vb;
-          } else if (fusionMode === 'split') {
-            if (x > splitX) {
-              r = vr;
-              g = vg;
-              b = vb;
-            } else if (Math.abs(x - splitX) <= 1) {
-              r = 245;
-              g = 158;
-              b = 11;
-            }
-          } else if (fusionMode === 'fusion') {
-            const a = fusionAlpha;
-            r = Math.round(vr * (1 - a) + irR * a);
-            g = Math.round(vg * (1 - a) + irG * a);
-            b = Math.round(vb * (1 - a) + irB * a);
-          } else if (fusionMode === 'pip') {
-            const inPip = x >= pipX0 && x <= pipX1 && y >= pipY0 && y <= pipY1;
-            if (!inPip) {
-              r = vr;
-              g = vg;
-              b = vb;
-            } else if (x === pipX0 || x === pipX1 || y === pipY0 || y === pipY1) {
-              r = 245;
-              g = 158;
-              b = 11;
-            }
-          }
-        }
-
-        const p4 = i * 4;
-        out[p4] = r;
-        out[p4 + 1] = g;
-        out[p4 + 2] = b;
-        out[p4 + 3] = 255;
-      }
-    }
-
-    ctx.putImageData(imgData, 0, 0);
+    const rgba = renderThermalRgba(
+      tempsC,
+      doc.width,
+      doc.height,
+      paletteId,
+      spanMinC,
+      spanMaxC,
+      alarms,
+      enhancedDigital.rgba,
+      fusionMode,
+      fusionAlpha,
+      splitPct
+    );
+    ctx.putImageData(createImageDataFromRgba(rgba, doc.width, doc.height), 0, 0);
   }, [doc, tempsC, paletteId, spanMinC, spanMaxC, fusionMode, fusionAlpha, alarms, splitPct, enhancedDigital.rgba]);
 
   // Render synchronized Digital Visible canvas for Side-by-Side Compare mode
@@ -267,28 +198,13 @@ export const ThermalViewport: React.FC<ThermalViewportProps> = ({
     if (fusionMode !== 'compare') return;
     const dCanvas = digitalCanvasRef.current;
     if (!dCanvas) return;
-    if (dCanvas.width !== doc.width || dCanvas.height !== doc.height) {
-      dCanvas.width = doc.width;
-      dCanvas.height = doc.height;
-    }
-    const ctx = dCanvas.getContext('2d');
-    if (!ctx) return;
-
-    if (enhancedDigital.rgba) {
-      ctx.putImageData(
-        new ImageData(new Uint8ClampedArray(enhancedDigital.rgba), doc.width, doc.height),
-        0,
-        0
-      );
-    } else {
-      ctx.fillStyle = '#111827';
-      ctx.fillRect(0, 0, doc.width, doc.height);
-      ctx.fillStyle = '#94A3B8';
-      ctx.font = '500 13px "IBM Plex Sans", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('No digital visible image in this file', doc.width / 2, doc.height / 2);
-      ctx.textAlign = 'left';
-    }
+    drawDigitalOrPlaceholder(
+      dCanvas,
+      enhancedDigital.rgba,
+      doc.width,
+      doc.height,
+      'No digital visible image in this file'
+    );
   }, [fusionMode, doc, enhancedDigital.rgba]);
 
   const boxStatsMap = useMemo(() => {
@@ -299,14 +215,20 @@ export const ThermalViewport: React.FC<ThermalViewportProps> = ({
     return map;
   }, [boxes, tempsC, doc.width, doc.height]);
 
-  const getImageCoords = (e: React.PointerEvent<SVGSVGElement>): { x: number; y: number } => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const rx = ((e.clientX - rect.left) / rect.width) * doc.width;
-    const ry = ((e.clientY - rect.top) / rect.height) * doc.height;
+  const getImageCoordsFromClient = (clientX: number, clientY: number): { x: number; y: number } => {
+    const svg = svgRef.current;
+    if (!svg) return { x: 0, y: 0 };
+    const rect = svg.getBoundingClientRect();
+    const rx = ((clientX - rect.left) / Math.max(1, rect.width)) * doc.width;
+    const ry = ((clientY - rect.top) / Math.max(1, rect.height)) * doc.height;
     return {
       x: Math.max(0, Math.min(doc.width - 1, rx)),
       y: Math.max(0, Math.min(doc.height - 1, ry)),
     };
+  };
+
+  const getImageCoords = (e: React.PointerEvent<SVGElement>): { x: number; y: number } => {
+    return getImageCoordsFromClient(e.clientX, e.clientY);
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -357,8 +279,15 @@ export const ThermalViewport: React.FC<ThermalViewportProps> = ({
     } else if (dragState.kind === 'move-spot') {
       onMoveSpot(dragState.id, Math.round(pt.x), Math.round(pt.y));
     } else if (dragState.kind === 'move-box') {
-      onMoveBox(dragState.id, pt.x - dragState.lastX, pt.y - dragState.lastY);
-      setDragState({ ...dragState, lastX: pt.x, lastY: pt.y });
+      const dx = pt.x - dragState.startX;
+      const dy = pt.y - dragState.startY;
+      const bw = Math.abs(dragState.origX2 - dragState.origX1);
+      const bh = Math.abs(dragState.origY2 - dragState.origY1);
+      const minX = Math.min(dragState.origX1, dragState.origX2);
+      const minY = Math.min(dragState.origY1, dragState.origY2);
+      const nx1 = Math.max(0, Math.min(doc.width - bw - 1, Math.round(minX + dx)));
+      const ny1 = Math.max(0, Math.min(doc.height - bh - 1, Math.round(minY + dy)));
+      onMoveBox(dragState.id, nx1, ny1, nx1 + bw, ny1 + bh);
     } else if (dragState.kind === 'brush') {
       onApplyBrushAt(pt.x, pt.y);
     }
@@ -374,7 +303,7 @@ export const ThermalViewport: React.FC<ThermalViewportProps> = ({
           y1: Math.round(Math.min(dragState.startY, dragState.curY)),
           x2: Math.round(Math.max(dragState.startX, dragState.curX)),
           y2: Math.round(Math.max(dragState.startY, dragState.curY)),
-          showHotColdPins: true,
+          showHotColdPins: false,
         });
       }
     } else if (dragState.kind === 'draw-line') {
@@ -756,6 +685,7 @@ export const ThermalViewport: React.FC<ThermalViewportProps> = ({
 
             {/* Crisp Interactive Vector Annotation Layer */}
             <svg
+              ref={svgRef}
               viewBox={`0 0 ${doc.width} ${doc.height}`}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
@@ -829,15 +759,18 @@ export const ThermalViewport: React.FC<ThermalViewportProps> = ({
                       onPointerDown={(e) => {
                         if (tool !== 'probe' && tool !== 'box') return;
                         e.stopPropagation();
+                        svgRef.current?.setPointerCapture(e.pointerId);
                         onSelectMarker(box.id);
-                        const pt = getImageCoords(
-                          e as unknown as React.PointerEvent<SVGSVGElement>
-                        );
+                        const pt = getImageCoords(e);
                         setDragState({
                           kind: 'move-box',
                           id: box.id,
-                          lastX: pt.x,
-                          lastY: pt.y,
+                          startX: pt.x,
+                          startY: pt.y,
+                          origX1: box.x1,
+                          origY1: box.y1,
+                          origX2: box.x2,
+                          origY2: box.y2,
                         });
                       }}
                     />
@@ -926,6 +859,7 @@ export const ThermalViewport: React.FC<ThermalViewportProps> = ({
                     onPointerDown={(e) => {
                       if (tool === 'brush') return;
                       e.stopPropagation();
+                      svgRef.current?.setPointerCapture(e.pointerId);
                       onSelectMarker(spot.id);
                       setDragState({ kind: 'move-spot', id: spot.id });
                     }}

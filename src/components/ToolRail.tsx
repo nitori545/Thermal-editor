@@ -5,12 +5,6 @@ import {
   Square,
   TrendingUp,
   Paintbrush,
-  RotateCcw,
-  RotateCw,
-  FlipHorizontal,
-  FlipVertical,
-  Sparkles,
-  SlidersHorizontal,
   ChevronDown,
   ChevronRight,
 } from 'lucide-react';
@@ -26,14 +20,17 @@ import {
   ToolMode,
 } from '../types/thermal';
 import { DEFAULT_DIGITAL_ENHANCE } from '../utils/digitalEnhance';
+import { parseSafeNumber } from '../utils/download';
 import { PALETTE_LIST, PALETTES } from '../utils/palettes';
 import {
   convertFromC,
   convertToC,
-  EMISSIVITY_PRESETS,
   formatTemp,
   unitSymbol,
 } from '../utils/radiometry';
+import { TransformOp } from '../utils/workspaceOps';
+import { EmissivitySelect } from './shared/EmissivitySelect';
+import { TransformControls } from './shared/TransformControls';
 
 interface ToolRailProps {
   tool: ToolMode;
@@ -62,7 +59,7 @@ interface ToolRailProps {
   onChangeAlarms: (patch: Partial<AlarmConfig>) => void;
   brush: BrushConfig;
   onChangeBrush: (patch: Partial<BrushConfig>) => void;
-  onTransform: (op: 'rot_cw' | 'rot_ccw' | 'flip_h' | 'flip_v' | 'smooth' | 'sharpen') => void;
+  onTransform: (op: TransformOp) => void;
 }
 
 export const ToolRail: React.FC<ToolRailProps> = ({
@@ -113,10 +110,6 @@ export const ToolRail: React.FC<ToolRailProps> = ({
     { id: 'line', label: 'Line', icon: <TrendingUp className="w-3.5 h-3.5" /> },
     { id: 'brush', label: 'Brush', icon: <Paintbrush className="w-3.5 h-3.5" /> },
   ];
-
-  const matchedPreset =
-    EMISSIVITY_PRESETS.find((p) => Math.abs(p.emissivity - params.emissivity) < 0.005)?.id ??
-    'custom';
 
   const uSym = unitSymbol(unit);
   const frameMinDisp = convertFromC(stats.minC, unit);
@@ -324,7 +317,8 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                   step={0.5}
                   value={Number(convertFromC(spanMinC, unit).toFixed(1))}
                   onChange={(e) => {
-                    const nextC = convertToC(Number(e.target.value), unit);
+                    const parsed = parseSafeNumber(e.target.value, convertFromC(spanMinC, unit));
+                    const nextC = convertToC(parsed, unit);
                     onToggleAutoScale(false);
                     onChangeSpan(Math.min(nextC, spanMaxC - 0.5), spanMaxC);
                   }}
@@ -340,7 +334,8 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                   step={0.5}
                   value={Number(convertFromC(spanMaxC, unit).toFixed(1))}
                   onChange={(e) => {
-                    const nextC = convertToC(Number(e.target.value), unit);
+                    const parsed = parseSafeNumber(e.target.value, convertFromC(spanMaxC, unit));
+                    const nextC = convertToC(parsed, unit);
                     onToggleAutoScale(false);
                     onChangeSpan(spanMinC, Math.max(nextC, spanMinC + 0.5));
                   }}
@@ -554,27 +549,10 @@ export const ToolRail: React.FC<ToolRailProps> = ({
 
         {openSections.radiometry && (
           <div className="px-4 pb-4 space-y-3">
-            <div>
-              <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                Material Preset
-              </label>
-              <select
-                value={matchedPreset}
-                onChange={(e) => {
-                  const found = EMISSIVITY_PRESETS.find((p) => p.id === e.target.value);
-                  if (found && found.id !== 'custom') {
-                    onChangeParams({ emissivity: found.emissivity });
-                  }
-                }}
-                className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
-              >
-                {EMISSIVITY_PRESETS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label} ({p.emissivity.toFixed(2)})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <EmissivitySelect
+              emissivity={params.emissivity}
+              onSelectEmissivity={(emissivity) => onChangeParams({ emissivity })}
+            />
 
             <div>
               <div className="flex justify-between text-xs mb-1">
@@ -603,9 +581,13 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                   type="number"
                   step={0.5}
                   value={Number(convertFromC(params.reflectedTempC, unit).toFixed(1))}
-                  onChange={(e) =>
-                    onChangeParams({ reflectedTempC: convertToC(Number(e.target.value), unit) })
-                  }
+                  onChange={(e) => {
+                    const parsed = parseSafeNumber(
+                      e.target.value,
+                      convertFromC(params.reflectedTempC, unit)
+                    );
+                    onChangeParams({ reflectedTempC: convertToC(parsed, unit) });
+                  }}
                   className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
                 />
               </div>
@@ -617,9 +599,13 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                   type="number"
                   step={0.5}
                   value={Number(convertFromC(params.ambientTempC, unit).toFixed(1))}
-                  onChange={(e) =>
-                    onChangeParams({ ambientTempC: convertToC(Number(e.target.value), unit) })
-                  }
+                  onChange={(e) => {
+                    const parsed = parseSafeNumber(
+                      e.target.value,
+                      convertFromC(params.ambientTempC, unit)
+                    );
+                    onChangeParams({ ambientTempC: convertToC(parsed, unit) });
+                  }}
                   className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
                 />
               </div>
@@ -634,7 +620,9 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                   step={0.5}
                   value={params.distanceM}
                   onChange={(e) =>
-                    onChangeParams({ distanceM: Math.max(0.1, Number(e.target.value)) })
+                    onChangeParams({
+                      distanceM: parseSafeNumber(e.target.value, params.distanceM, 0.1, 100),
+                    })
                   }
                   className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
                 />
@@ -651,7 +639,7 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                   value={params.humidityPct}
                   onChange={(e) =>
                     onChangeParams({
-                      humidityPct: Math.max(1, Math.min(100, Number(e.target.value))),
+                      humidityPct: parseSafeNumber(e.target.value, params.humidityPct, 1, 100),
                     })
                   }
                   className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
@@ -693,9 +681,13 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                 type="number"
                 step={0.5}
                 value={Number(convertFromC(alarms.highThresholdC, unit).toFixed(1))}
-                onChange={(e) =>
-                  onChangeAlarms({ highThresholdC: convertToC(Number(e.target.value), unit) })
-                }
+                onChange={(e) => {
+                  const parsed = parseSafeNumber(
+                    e.target.value,
+                    convertFromC(alarms.highThresholdC, unit)
+                  );
+                  onChangeAlarms({ highThresholdC: convertToC(parsed, unit) });
+                }}
                 className="w-20 px-2 py-1 text-xs font-mono bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
               />
             </div>
@@ -714,9 +706,13 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                 type="number"
                 step={0.5}
                 value={Number(convertFromC(alarms.lowThresholdC, unit).toFixed(1))}
-                onChange={(e) =>
-                  onChangeAlarms({ lowThresholdC: convertToC(Number(e.target.value), unit) })
-                }
+                onChange={(e) => {
+                  const parsed = parseSafeNumber(
+                    e.target.value,
+                    convertFromC(alarms.lowThresholdC, unit)
+                  );
+                  onChangeAlarms({ lowThresholdC: convertToC(parsed, unit) });
+                }}
                 className="w-20 px-2 py-1 text-xs font-mono bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
               />
             </div>
@@ -746,11 +742,13 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                       type="number"
                       step={0.5}
                       value={Number(convertFromC(alarms.isothermCenterC, unit).toFixed(1))}
-                      onChange={(e) =>
-                        onChangeAlarms({
-                          isothermCenterC: convertToC(Number(e.target.value), unit),
-                        })
-                      }
+                      onChange={(e) => {
+                        const parsed = parseSafeNumber(
+                          e.target.value,
+                          convertFromC(alarms.isothermCenterC, unit)
+                        );
+                        onChangeAlarms({ isothermCenterC: convertToC(parsed, unit) });
+                      }}
                       className="w-full px-2 py-1 text-xs font-mono bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
                     />
                   </div>
@@ -766,7 +764,12 @@ export const ToolRail: React.FC<ToolRailProps> = ({
                       value={alarms.isothermBandwidthC}
                       onChange={(e) =>
                         onChangeAlarms({
-                          isothermBandwidthC: Math.max(0.5, Number(e.target.value)),
+                          isothermBandwidthC: parseSafeNumber(
+                            e.target.value,
+                            alarms.isothermBandwidthC,
+                            0.5,
+                            50
+                          ),
                         })
                       }
                       className="w-full px-2 py-1 text-xs font-mono bg-slate-50 dark:bg-[#090C14] border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
@@ -795,61 +798,8 @@ export const ToolRail: React.FC<ToolRailProps> = ({
         </button>
 
         {openSections.edit && (
-          <div className="px-4 pb-5 space-y-2">
-            <div className="grid grid-cols-4 gap-1.5">
-              <button
-                type="button"
-                onClick={() => onTransform('rot_ccw')}
-                title="Rotate 90° Counter-Clockwise"
-                className="flex items-center justify-center gap-1 py-2 text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded transition-colors cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>90°</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onTransform('rot_cw')}
-                title="Rotate 90° Clockwise"
-                className="flex items-center justify-center gap-1 py-2 text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded transition-colors cursor-pointer"
-              >
-                <RotateCw className="w-3.5 h-3.5" />
-                <span>90°</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onTransform('flip_h')}
-                title="Flip Horizontal"
-                className="flex items-center justify-center py-2 text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded transition-colors cursor-pointer"
-              >
-                <FlipHorizontal className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onTransform('flip_v')}
-                title="Flip Vertical"
-                className="flex items-center justify-center py-2 text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded transition-colors cursor-pointer"
-              >
-                <FlipVertical className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => onTransform('smooth')}
-                className="flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded transition-colors cursor-pointer"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Denoise Smooth</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onTransform('sharpen')}
-                className="flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded transition-colors cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Edge Sharpen</span>
-              </button>
-            </div>
+          <div className="px-4 pb-5">
+            <TransformControls onTransform={onTransform} />
           </div>
         )}
       </div>

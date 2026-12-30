@@ -156,13 +156,14 @@ export function computeFrameStats(
     sqDiff += d * d;
   }
 
+  const safeW = Math.max(1, width);
   return {
-    minC,
-    maxC,
-    avgC,
+    minC: Number.isFinite(minC) ? minC : 0,
+    maxC: Number.isFinite(maxC) ? maxC : 0,
+    avgC: Number.isFinite(avgC) ? avgC : 0,
     stdDevC: Math.sqrt(sqDiff / n),
-    minPoint: { x: minIdx % width, y: Math.floor(minIdx / width) },
-    maxPoint: { x: maxIdx % width, y: Math.floor(maxIdx / width) },
+    minPoint: { x: minIdx % safeW, y: Math.floor(minIdx / safeW) },
+    maxPoint: { x: maxIdx % safeW, y: Math.floor(maxIdx / safeW) },
     pixelCount: tempsC.length,
   };
 }
@@ -274,9 +275,10 @@ export function samplePixelTemp(
   x: number,
   y: number
 ): number {
+  if (tempsC.length === 0 || width <= 0 || height <= 0) return 0;
   const ix = Math.max(0, Math.min(width - 1, Math.round(x)));
   const iy = Math.max(0, Math.min(height - 1, Math.round(y)));
-  return tempsC[iy * width + ix];
+  return tempsC[iy * width + ix] ?? 0;
 }
 
 export function sampleLineProfile(
@@ -286,6 +288,7 @@ export function sampleLineProfile(
   line: LineProfile,
   maxSamples = 160
 ): LineSamplePoint[] {
+  if (tempsC.length === 0 || width <= 0 || height <= 0) return [];
   const dx = line.x2 - line.x1;
   const dy = line.y2 - line.y1;
   const totalDist = Math.hypot(dx, dy);

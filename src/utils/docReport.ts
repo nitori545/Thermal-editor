@@ -37,7 +37,8 @@ function closeHtmlTag(tag: string): string {
 
 export function renderAnnotatedThermalCanvas(
   item: WorkspaceItem,
-  unit: ThermalUnit
+  unit: ThermalUnit,
+  includeTempScale = false
 ): HTMLCanvasElement {
   const { doc, params, paletteId, autoScale, spanMinC, spanMaxC, alarms, spots, boxes, lines } =
     item;
@@ -56,7 +57,7 @@ export function renderAnnotatedThermalCanvas(
   const barW = 78;
 
   const canvas = document.createElement('canvas');
-  canvas.width = imgW + barW + 12;
+  canvas.width = includeTempScale ? imgW + barW + 12 : imgW;
   canvas.height = imgH;
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
@@ -92,7 +93,9 @@ export function renderAnnotatedThermalCanvas(
     spots,
   });
 
-  drawColorbar(ctx, paletteId, imgW + 10, 0, 18, imgH, effMin, effMax, unit);
+  if (includeTempScale) {
+    drawColorbar(ctx, paletteId, imgW + 10, 0, 18, imgH, effMin, effMax, unit);
+  }
 
   return canvas;
 }
@@ -134,9 +137,10 @@ export function renderDigitalCanvas(item: WorkspaceItem): HTMLCanvasElement {
 
 export function renderComparisonCanvas(
   item: WorkspaceItem,
-  unit: ThermalUnit
+  unit: ThermalUnit,
+  includeTempScale = false
 ): HTMLCanvasElement {
-  const irCanvas = renderAnnotatedThermalCanvas(item, unit);
+  const irCanvas = renderAnnotatedThermalCanvas(item, unit, includeTempScale);
   const visCanvas = renderDigitalCanvas(item);
   const calibrated = computeCalibratedMatrix(
     item.doc.baseTempsC,
@@ -199,7 +203,8 @@ export function renderComparisonCanvas(
 function buildItemTokenMap(
   item: WorkspaceItem,
   idx: number,
-  unit: ThermalUnit
+  unit: ThermalUnit,
+  includeTempScale = false
 ): Record<string, string> {
   const calibrated = computeCalibratedMatrix(
     item.doc.baseTempsC,
@@ -207,11 +212,11 @@ function buildItemTokenMap(
     item.params
   );
   const stats = computeFrameStats(calibrated, item.doc.width, item.doc.height);
-  const irUrl = renderAnnotatedThermalCanvas(item, unit).toDataURL('image/png');
+  const irUrl = renderAnnotatedThermalCanvas(item, unit, includeTempScale).toDataURL('image/png');
   const visUrl = item.doc.visibleRgba
     ? renderDigitalCanvas(item).toDataURL('image/png')
     : '';
-  const cmpUrl = renderComparisonCanvas(item, unit).toDataURL('image/png');
+  const cmpUrl = renderComparisonCanvas(item, unit, includeTempScale).toDataURL('image/png');
 
   const boxRows = item.boxes
     .map((b) => {
@@ -271,10 +276,11 @@ function replaceTokens(tpl: string, tokens: Record<string, string>): string {
 export async function buildInspectionDocBlob(
   items: WorkspaceItem[],
   unit: ThermalUnit,
-  template?: ReportTemplate | null
+  template?: ReportTemplate | null,
+  includeTempScale = false
 ): Promise<Blob> {
   const pictureBlocks = items.map((item, idx) => {
-    const irUrl = renderAnnotatedThermalCanvas(item, unit).toDataURL('image/png');
+    const irUrl = renderAnnotatedThermalCanvas(item, unit, includeTempScale).toDataURL('image/png');
     const visUrl = item.doc.visibleRgba
       ? renderDigitalCanvas(item).toDataURL('image/png')
       : null;
@@ -313,7 +319,9 @@ export async function buildInspectionDocBlob(
     if (loopMatch) {
       const innerTpl = loopMatch[1];
       const renderedItems = items
-        .map((item, idx) => replaceTokens(innerTpl, buildItemTokenMap(item, idx, unit)))
+        .map((item, idx) =>
+          replaceTokens(innerTpl, buildItemTokenMap(item, idx, unit, includeTempScale))
+        )
         .join('\n');
       html = html.replace(loopMatch[0], () => renderedItems);
     } else if (/\{\{ITEMS\}\}/.test(html)) {
@@ -330,7 +338,10 @@ export async function buildInspectionDocBlob(
         const expanded = items
           .map((item, idx) => {
             const prefix = idx > 0 ? '<br clear="all" style="page-break-before:always" />' : '';
-            return prefix + replaceTokens(bodyInner, buildItemTokenMap(item, idx, unit));
+            return (
+              prefix +
+              replaceTokens(bodyInner, buildItemTokenMap(item, idx, unit, includeTempScale))
+            );
           })
           .join('\n');
         html = html.replace(
@@ -341,7 +352,9 @@ export async function buildInspectionDocBlob(
         html = items
           .map((item, idx) => {
             const prefix = idx > 0 ? '<br clear="all" style="page-break-before:always" />' : '';
-            return prefix + replaceTokens(html, buildItemTokenMap(item, idx, unit));
+            return (
+              prefix + replaceTokens(html, buildItemTokenMap(item, idx, unit, includeTempScale))
+            );
           })
           .join('\n');
       }
@@ -382,9 +395,10 @@ export async function exportInspectionDoc(
   items: WorkspaceItem[],
   unit: ThermalUnit,
   filenamePrefix = 'fluke_inspection_report',
-  template?: ReportTemplate | null
+  template?: ReportTemplate | null,
+  includeTempScale = false
 ): Promise<void> {
-  const blob = await buildInspectionDocBlob(items, unit, template);
+  const blob = await buildInspectionDocBlob(items, unit, template, includeTempScale);
   triggerDownload(blob, `${filenamePrefix}_${new Date().toISOString().slice(0, 10)}.doc`);
 }
 
@@ -395,11 +409,12 @@ export async function exportInspectionDoc(
 export async function exportFullBatchBundleZip(
   items: WorkspaceItem[],
   unit: ThermalUnit,
-  template?: ReportTemplate | null
+  template?: ReportTemplate | null,
+  includeTempScale = false
 ): Promise<void> {
   const zip = new JSZip();
 
-  const docBlob = await buildInspectionDocBlob(items, unit, template);
+  const docBlob = await buildInspectionDocBlob(items, unit, template, includeTempScale);
   zip.file('Inspection_Report.doc', docBlob);
 
   const csvHeaders = [
@@ -438,13 +453,17 @@ export async function exportFullBatchBundleZip(
     const is2Blob = await buildIs2Blob(item);
     is2Folder?.file(createUniqueFilename(item.doc.name, '.is2', usedIs2), is2Blob);
 
-    const irBlob = await canvasToPngBlob(renderAnnotatedThermalCanvas(item, unit));
+    const irBlob = await canvasToPngBlob(
+      renderAnnotatedThermalCanvas(item, unit, includeTempScale)
+    );
     irFolder?.file(createUniqueFilename(item.doc.name, '_thermal.png', usedIr), irBlob);
 
     const digBlob = await canvasToPngBlob(renderDigitalCanvas(item));
     digFolder?.file(createUniqueFilename(item.doc.name, '_digital.png', usedDig), digBlob);
 
-    const cmpBlob = await canvasToPngBlob(renderComparisonCanvas(item, unit));
+    const cmpBlob = await canvasToPngBlob(
+      renderComparisonCanvas(item, unit, includeTempScale)
+    );
     cmpFolder?.file(createUniqueFilename(item.doc.name, '_comparison.png', usedCmp), cmpBlob);
 
     const boxStr = item.boxes

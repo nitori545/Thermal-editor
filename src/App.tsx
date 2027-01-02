@@ -114,6 +114,7 @@ export default function App() {
     fileName: string;
   } | null>(null);
   const [reportTemplate, setReportTemplate] = useState<ReportTemplate | null>(null);
+  const [showTempScale, setShowTempScale] = useState<boolean>(false);
   const [isInstallOpen, setIsInstallOpen] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -523,6 +524,7 @@ export default function App() {
         boxes,
         lines,
         stats,
+        includeTempScale: showTempScale,
       });
       showToast('Exported annotated thermal PNG');
     } catch (err) {
@@ -565,7 +567,13 @@ export default function App() {
     const targets = queueItems.filter((i) => ids.includes(i.id));
     if (targets.length === 0) return;
     try {
-      await exportInspectionDoc(targets, unit, 'fluke_batch_report', reportTemplate);
+      await exportInspectionDoc(
+        targets,
+        unit,
+        'fluke_batch_report',
+        reportTemplate,
+        showTempScale
+      );
       showToast(
         reportTemplate
           ? `Exported templated Word report (.doc) for ${targets.length} file(s)`
@@ -580,7 +588,7 @@ export default function App() {
     const targets = queueItems.filter((i) => ids.includes(i.id));
     if (targets.length === 0) return;
     try {
-      await exportFullBatchBundleZip(targets, unit, reportTemplate);
+      await exportFullBatchBundleZip(targets, unit, reportTemplate, showTempScale);
       showToast('Exported complete batch bundle (.zip with .doc + .is2 + IR/Digital PNGs)');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to export batch bundle');
@@ -602,7 +610,7 @@ export default function App() {
     const targets = queueItems.filter((i) => ids.includes(i.id));
     if (targets.length === 0) return;
     try {
-      await exportBatchPngZip(targets, unit);
+      await exportBatchPngZip(targets, unit, showTempScale);
       showToast(`Exported ${targets.length} thermal PNGs as .zip archive`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to export PNG archive');
@@ -677,6 +685,8 @@ export default function App() {
           reportTemplate={reportTemplate}
           onUploadTemplate={handleUploadTemplate}
           onClearTemplate={handleClearTemplate}
+          showTempScale={showTempScale}
+          onToggleTempScale={setShowTempScale}
           onClose={() => setIsBatchOpen(false)}
         />
       ) : (
@@ -864,10 +874,18 @@ export default function App() {
         reportTemplate={reportTemplate}
         onUploadTemplate={handleUploadTemplate}
         onClearTemplate={handleClearTemplate}
+        showTempScale={showTempScale}
+        onToggleTempScale={setShowTempScale}
         onDownloadDoc={async () => {
           try {
             const clean = sanitizeFileStem(doc.name);
-            await exportInspectionDoc([activeItem], unit, `${clean}_report`, reportTemplate);
+            await exportInspectionDoc(
+              [activeItem],
+              unit,
+              `${clean}_report`,
+              reportTemplate,
+              showTempScale
+            );
             showToast(
               reportTemplate
                 ? `Exported ${clean}_report.doc with template`

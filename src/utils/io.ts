@@ -173,6 +173,7 @@ export async function exportCompositePng(options: {
   boxes: BoxROI[];
   lines: LineProfile[];
   stats: ThermalStats;
+  includeTempScale?: boolean;
 }): Promise<void> {
   const {
     doc,
@@ -189,18 +190,19 @@ export async function exportCompositePng(options: {
     boxes,
     lines,
     stats,
+    includeTempScale = false,
   } = options;
   const visRgba = visibleRgbaOverride !== undefined ? visibleRgbaOverride : doc.visibleRgba;
 
   const scale = Math.max(1, Math.round(960 / doc.width));
   const imgW = doc.width * scale;
   const imgH = doc.height * scale;
-  const barW = 92;
+  const barW = includeTempScale ? 92 : 0;
   const headerH = 56;
   const footerH = 44;
 
   const outCanvas = document.createElement('canvas');
-  outCanvas.width = imgW + barW + 24;
+  outCanvas.width = imgW + (includeTempScale ? barW + 24 : 32);
   outCanvas.height = imgH + headerH + footerH;
   const ctx = outCanvas.getContext('2d');
   if (!ctx) return;
@@ -254,7 +256,9 @@ export async function exportCompositePng(options: {
     spots,
   });
 
-  drawColorbar(ctx, paletteId, 16 + imgW + 16, headerH, 22, imgH, spanMinC, spanMaxC, unit);
+  if (includeTempScale) {
+    drawColorbar(ctx, paletteId, 16 + imgW + 16, headerH, 22, imgH, spanMinC, spanMaxC, unit);
+  }
 
   // Footer
   ctx.fillStyle = '#94A3B8';

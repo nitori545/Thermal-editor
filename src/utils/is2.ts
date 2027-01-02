@@ -15,6 +15,8 @@ import {
 } from '../types/thermal';
 import { getEnhancedDigitalRgba } from './digitalEnhance';
 import {
+  canvasToPngBlob,
+  createImageDataFromRgba,
   createUniqueFilename,
   rgbaToPngBlob,
   triggerDownload,
@@ -27,7 +29,7 @@ import {
   formatTemp,
   samplePixelTemp,
 } from './radiometry';
-import { renderThermalRgba } from './thermalRender';
+import { drawColorbar, renderThermalRgba } from './thermalRender';
 
 export { renderThermalRgba, triggerDownload };
 
@@ -702,7 +704,8 @@ export async function exportBatchIs2Zip(items: WorkspaceItem[]): Promise<void> {
  */
 export async function exportBatchPngZip(
   items: WorkspaceItem[],
-  unit: ThermalUnit
+  unit: ThermalUnit,
+  includeTempScale = false
 ): Promise<void> {
   const zip = new JSZip();
   const usedNames = new Set<string>();
@@ -728,7 +731,38 @@ export async function exportBatchPngZip(
       item.fusionMode,
       item.fusionAlpha
     );
-    const pngBlob = await rgbaToPngBlob(rgba, item.doc.width, item.doc.height);
+
+    let pngBlob: Blob;
+    if (includeTempScale) {
+      const scale = Math.max(1, Math.round(640 / item.doc.width));
+      const imgW = item.doc.width * scale;
+      const imgH = item.doc.height * scale;
+      const out = document.createElement('canvas');
+      out.width = imgW + 90;
+      out.height = imgH;
+      const ctx = out.getContext('2d');
+      const tmp = document.createElement('canvas');
+      tmp.width = item.doc.width;
+      tmp.height = item.doc.height;
+      const tCtx = tmp.getContext('2d');
+      if (ctx && tCtx) {
+        ctx.fillStyle = '#0B0E17';
+        ctx.fillRect(0, 0, out.width, out.height);
+        tCtx.putImageData(
+          createImageDataFromRgba(rgba, item.doc.width, item.doc.height),
+          0,
+          0
+        );
+        ctx.drawImage(tmp, 0, 0, imgW, imgH);
+        drawColorbar(ctx, item.paletteId, imgW + 10, 0, 18, imgH, effMin, effMax, unit);
+        pngBlob = await canvasToPngBlob(out);
+      } else {
+        pngBlob = await rgbaToPngBlob(rgba, item.doc.width, item.doc.height);
+      }
+    } else {
+      pngBlob = await rgbaToPngBlob(rgba, item.doc.width, item.doc.height);
+    }
+
     const filename = createUniqueFilename(
       `${item.doc.name}_${Math.round(stats.maxC)}${unit}`,
       '.png',

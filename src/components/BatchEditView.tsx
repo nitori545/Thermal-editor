@@ -23,7 +23,7 @@ import {
 import { DEFAULT_DIGITAL_ENHANCE, getEnhancedDigitalRgba } from '../utils/digitalEnhance';
 import { ReportTemplate } from '../utils/docReport';
 import { createImageDataFromRgba, parseSafeNumber } from '../utils/download';
-import { PALETTE_LIST } from '../utils/palettes';
+import { getVerticalCssGradient, PALETTE_LIST } from '../utils/palettes';
 import {
   computeCalibratedMatrix,
   computeFrameStats,
@@ -39,6 +39,7 @@ import {
 } from '../utils/thermalRender';
 import { BatchApplyOptions } from '../utils/workspaceOps';
 import { EmissivitySelect } from './shared/EmissivitySelect';
+import { TempScaleToggle } from './shared/TempScaleToggle';
 import { TransformControls } from './shared/TransformControls';
 
 type BatchPreviewMode = 'thermal' | 'digital' | 'compare';
@@ -47,11 +48,31 @@ interface BatchThumbnailProps {
   item: WorkspaceItem;
   mode: BatchPreviewMode;
   unit: ThermalUnit;
+  showTempScale: boolean;
 }
 
-const BatchThumbnail: React.FC<BatchThumbnailProps> = ({ item, mode, unit }) => {
+const BatchThumbnail: React.FC<BatchThumbnailProps> = ({
+  item,
+  mode,
+  unit,
+  showTempScale,
+}) => {
   const irCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const digCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const scaleRange = useMemo(() => {
+    const calibrated = computeCalibratedMatrix(
+      item.doc.baseTempsC,
+      item.doc.referenceEmissivity,
+      item.params
+    );
+    const stats = computeFrameStats(calibrated, item.doc.width, item.doc.height);
+    return {
+      minC: item.autoScale ? stats.minC : item.spanMinC,
+      maxC: item.autoScale ? stats.maxC : item.spanMaxC,
+      calibrated,
+    };
+  }, [item]);
 
   useEffect(() => {
     const canvas = irCanvasRef.current;
@@ -61,21 +82,13 @@ const BatchThumbnail: React.FC<BatchThumbnailProps> = ({ item, mode, unit }) => 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const calibrated = computeCalibratedMatrix(
-      item.doc.baseTempsC,
-      item.doc.referenceEmissivity,
-      item.params
-    );
-    const stats = computeFrameStats(calibrated, item.doc.width, item.doc.height);
-    const minC = item.autoScale ? stats.minC : item.spanMinC;
-    const maxC = item.autoScale ? stats.maxC : item.spanMaxC;
     const rgba = renderThermalRgba(
-      calibrated,
+      scaleRange.calibrated,
       item.doc.width,
       item.doc.height,
       item.paletteId,
-      minC,
-      maxC,
+      scaleRange.minC,
+      scaleRange.maxC,
       item.alarms,
       item.doc.visibleRgba,
       'thermal',
@@ -87,13 +100,13 @@ const BatchThumbnail: React.FC<BatchThumbnailProps> = ({ item, mode, unit }) => 
       0
     );
 
-    drawThermalAnnotations(ctx, calibrated, item.doc.width, item.doc.height, unit, {
+    drawThermalAnnotations(ctx, scaleRange.calibrated, item.doc.width, item.doc.height, unit, {
       boxes: item.boxes,
       lines: [],
       spots: [],
       compactLabels: true,
     });
-  }, [item, mode, unit]);
+  }, [item, mode, unit, scaleRange]);
 
   const enhancedDigital = useMemo(
     () => getEnhancedDigitalRgba(item.doc.visibleRgba, item.digitalEnhance),
@@ -112,6 +125,21 @@ const BatchThumbnail: React.FC<BatchThumbnailProps> = ({ item, mode, unit }) => 
     );
   }, [item, mode, enhancedDigital.rgba]);
 
+  const scaleOverlay = showTempScale && (
+    <div className="pointer-events-none absolute top-1.5 right-1.5 bottom-1.5 flex flex-col items-end justify-between bg-slate-950/75 px-1 py-1 rounded">
+      <span className="text-[8px] font-mono leading-none text-slate-100">
+        {formatTemp(scaleRange.maxC, unit)}
+      </span>
+      <div
+        className="w-1.5 flex-1 my-1 rounded-sm border border-slate-500/60"
+        style={{ background: getVerticalCssGradient(item.paletteId) }}
+      />
+      <span className="text-[8px] font-mono leading-none text-slate-100">
+        {formatTemp(scaleRange.minC, unit)}
+      </span>
+    </div>
+  );
+
   if (mode === 'compare') {
     return (
       <div className="grid grid-cols-2 w-full h-full gap-px bg-slate-800">
@@ -120,6 +148,7 @@ const BatchThumbnail: React.FC<BatchThumbnailProps> = ({ item, mode, unit }) => 
           <span className="absolute top-1 left-1 px-1.5 py-0.5 bg-slate-950/80 text-[9px] font-semibold text-amber-400 rounded">
             IR
           </span>
+          {scaleOverlay}
         </div>
         <div className="relative w-full h-full bg-black overflow-hidden">
           <canvas ref={digCanvasRef} className="w-full h-full object-cover block" />
@@ -134,7 +163,10 @@ const BatchThumbnail: React.FC<BatchThumbnailProps> = ({ item, mode, unit }) => 
   return mode === 'digital' ? (
     <canvas ref={digCanvasRef} className="w-full h-full object-cover block bg-black" />
   ) : (
-    <canvas ref={irCanvasRef} className="w-full h-full object-cover block bg-black" />
+    <div className="relative w-full h-full bg-black overflow-hidden">
+      <canvas ref={irCanvasRef} className="w-full h-full object-cover block bg-black" />
+      {scaleOverlay}
+    </div>
   );
 };
 
@@ -162,6 +194,8 @@ interface BatchEditViewProps {
   reportTemplate: ReportTemplate | null;
   onUploadTemplate: (file: File) => void;
   onClearTemplate: () => void;
+  showTempScale: boolean;
+  onToggleTempScale: (show: boolean) => void;
   onClose: () => void;
 }
 
@@ -189,6 +223,8 @@ export const BatchEditView: React.FC<BatchEditViewProps> = ({
   reportTemplate,
   onUploadTemplate,
   onClearTemplate,
+  showTempScale,
+  onToggleTempScale,
   onClose,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -569,6 +605,12 @@ export const BatchEditView: React.FC<BatchEditViewProps> = ({
               </button>
             )}
           </div>
+          <TempScaleToggle
+            checked={showTempScale}
+            onChange={onToggleTempScale}
+            label="Include Temp Scale in Outputs"
+            fullWidth
+          />
           <button
             type="button"
             disabled={targetIds.length === 0}
@@ -851,7 +893,12 @@ export const BatchEditView: React.FC<BatchEditViewProps> = ({
                       previewMode === 'compare' ? 'aspect-[8/3]' : 'aspect-[4/3]'
                     }`}
                   >
-                    <BatchThumbnail item={item} mode={previewMode} unit={unit} />
+                    <BatchThumbnail
+                      item={item}
+                      mode={previewMode}
+                      unit={unit}
+                      showTempScale={showTempScale}
+                    />
                     <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center">
                       <span className="opacity-0 group-hover:opacity-100 transition-opacity px-2.5 py-1 text-[11px] font-semibold bg-slate-950/90 text-white rounded border border-slate-700">
                         Open in Editor

@@ -15,8 +15,13 @@ import { getEnhancedDigitalRgba } from '../utils/digitalEnhance';
 import { ReportTemplate } from '../utils/docReport';
 import { createImageDataFromRgba } from '../utils/download';
 import { computeBoxStats, formatTemp, samplePixelTemp } from '../utils/radiometry';
-import { drawDigitalOrPlaceholder, renderThermalRgba } from '../utils/thermalRender';
+import {
+  drawColorbar,
+  drawDigitalOrPlaceholder,
+  renderThermalRgba,
+} from '../utils/thermalRender';
 import { ModalShell } from './shared/ModalShell';
+import { TempScaleToggle } from './shared/TempScaleToggle';
 
 interface ReportModalProps {
   isOpen: boolean;
@@ -39,6 +44,8 @@ interface ReportModalProps {
   onUploadTemplate: (file: File) => void;
   onClearTemplate: () => void;
   onDownloadDoc: () => void;
+  showTempScale: boolean;
+  onToggleTempScale: (show: boolean) => void;
 }
 
 export const ReportModal: React.FC<ReportModalProps> = ({
@@ -62,6 +69,8 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   onUploadTemplate,
   onClearTemplate,
   onDownloadDoc,
+  showTempScale,
+  onToggleTempScale,
 }) => {
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const digitalPreviewRef = useRef<HTMLCanvasElement | null>(null);
@@ -76,25 +85,50 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     if (!isOpen) return;
     const canvas = previewCanvasRef.current;
     if (canvas) {
-      if (canvas.width !== doc.width || canvas.height !== doc.height) {
-        canvas.width = doc.width;
-        canvas.height = doc.height;
-      }
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        const rgba = renderThermalRgba(
-          tempsC,
-          doc.width,
-          doc.height,
-          paletteId,
-          spanMinC,
-          spanMaxC,
-          alarms,
-          null,
-          'thermal',
-          1
-        );
-        ctx.putImageData(createImageDataFromRgba(rgba, doc.width, doc.height), 0, 0);
+      const rgba = renderThermalRgba(
+        tempsC,
+        doc.width,
+        doc.height,
+        paletteId,
+        spanMinC,
+        spanMaxC,
+        alarms,
+        null,
+        'thermal',
+        1
+      );
+      if (showTempScale) {
+        const scale = Math.max(1, Math.round(640 / doc.width));
+        const imgW = doc.width * scale;
+        const imgH = doc.height * scale;
+        const targetW = imgW + 90;
+        if (canvas.width !== targetW || canvas.height !== imgH) {
+          canvas.width = targetW;
+          canvas.height = imgH;
+        }
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#0B0E17';
+          ctx.fillRect(0, 0, targetW, imgH);
+          const tmp = document.createElement('canvas');
+          tmp.width = doc.width;
+          tmp.height = doc.height;
+          const tCtx = tmp.getContext('2d');
+          if (tCtx) {
+            tCtx.putImageData(createImageDataFromRgba(rgba, doc.width, doc.height), 0, 0);
+            ctx.drawImage(tmp, 0, 0, imgW, imgH);
+          }
+          drawColorbar(ctx, paletteId, imgW + 10, 0, 18, imgH, spanMinC, spanMaxC, unit);
+        }
+      } else {
+        if (canvas.width !== doc.width || canvas.height !== doc.height) {
+          canvas.width = doc.width;
+          canvas.height = doc.height;
+        }
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.putImageData(createImageDataFromRgba(rgba, doc.width, doc.height), 0, 0);
+        }
       }
     }
 
@@ -108,10 +142,26 @@ export const ReportModal: React.FC<ReportModalProps> = ({
         'No digital visible image embedded'
       );
     }
-  }, [isOpen, doc, tempsC, paletteId, spanMinC, spanMaxC, alarms, enhancedDigital.rgba]);
+  }, [
+    isOpen,
+    doc,
+    tempsC,
+    paletteId,
+    spanMinC,
+    spanMaxC,
+    unit,
+    alarms,
+    enhancedDigital.rgba,
+    showTempScale,
+  ]);
 
   const headerActions = (
     <>
+      <TempScaleToggle
+        checked={showTempScale}
+        onChange={onToggleTempScale}
+        label="Temp Scale"
+      />
       <input
         ref={templateInputRef}
         type="file"
